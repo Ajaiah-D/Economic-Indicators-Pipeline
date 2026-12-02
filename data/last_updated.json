@@ -1,11 +1,11 @@
 {
-  "last_updated_utc": "2026-11-25T21:21:22+00:00",
+  "last_updated_utc": "2026-12-02T10:27:01+00:00",
   "tables": {
     "economic_dashboard": {
-      "row_count": 1114,
+      "row_count": 1115,
       "date_range": {
         "start": "1934-01-01",
-        "end": "2026-10-01"
+        "end": "2026-11-01"
       }
     },
     "state_dashboard": {
@@ -23,9 +23,9 @@
       }
     }
   },
-  "row_count": 1114,
+  "row_count": 1115,
   "date_range": {
     "start": "1934-01-01",
-    "end": "2026-10-01"
+    "end": "2026-11-01"
   }
 }
