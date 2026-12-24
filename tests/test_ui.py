@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 import theme
@@ -47,3 +49,9 @@ def test_every_card_has_an_icon_and_every_group_a_colour():
     assert set(theme.CHIPS) == set(GROUPS)
     for fill, ink, dark_fill, dark_ink in theme.CHIPS.values():
         assert _contrast(fill, ink) >= 4.5 and _contrast(dark_fill, dark_ink) >= 4.5
+
+
+def test_the_tab_icon_has_a_light_and_a_dark_version():
+    icon = (Path(ui.__file__).parent / "icon.svg").read_text(encoding="utf-8")
+    assert icon.startswith("<svg ") and "prefers-color-scheme: dark" in icon
+    assert theme.BAND["fill"] in icon and theme.BAND["menu_ink"] in icon

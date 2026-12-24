@@ -33,6 +33,8 @@ def styles() -> str:
     """The few looks Streamlit has no option for, hung on container keys.
     light-dark() follows Streamlit's own colour scheme, so a switch is instant."""
     band = theme.BAND
+    # the header filter turns the GitHub logo Streamlit Cloud adds white: it is a
+    # background image, so it ignores the text colour
     chips = "".join(
         f'[class*="st-key-chip_{slug(group)}_"] p{{background:light-dark({fill},{dark_fill});'
         f"color:light-dark({ink},{dark_ink})}}"
@@ -45,6 +47,7 @@ def styles() -> str:
 .st-key-nav{{clip-path:inset(-2rem -100vmax -1px)}}
 .stApp header{{background:{band["fill"]};color:{band["ink"]}}}
 .stApp header button,.stApp header button *{{color:{band["ink"]}}}
+.stApp header button div{{filter:brightness(0) invert(1)}}
 .st-key-nav{{padding:0 0 1rem}}
 .st-key-menu{{background:{band["menu"]};border-radius:2rem;padding:.4rem;margin-inline:auto;max-width:100%}}
 .st-key-menu a{{padding:.6rem 1.1rem;border-radius:2rem;background:transparent}}

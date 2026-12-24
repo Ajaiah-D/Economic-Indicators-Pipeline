@@ -1,5 +1,7 @@
 """Entry point: page setup and navigation. Each page lives in its own *_view.py."""
 
+from pathlib import Path
+
 import streamlit as st
 
 import data
@@ -10,7 +12,10 @@ import states_view
 import today_view
 import ui
 
-st.set_page_config(page_title="U.S. Economy Today", page_icon=":material/monitoring:", layout="wide")
+# an SVG with its own light and dark colours, so it shows on any browser tab
+ICON = Path(__file__).with_name("icon.svg")
+
+st.set_page_config(page_title="U.S. Economy Today", page_icon=ICON, layout="wide")
 
 
 def _page(render, *args) -> None:
