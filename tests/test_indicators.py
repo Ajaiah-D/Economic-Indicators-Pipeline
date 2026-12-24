@@ -80,22 +80,11 @@ def test_a_tenth_of_a_point_in_unemployment_is_news():
 
 
 # --- states
-def test_every_state_has_its_own_tile():
-    df = pd.read_parquet(revisions_view.data.DATA_DIR / "state_dashboard.parquet")
-    assert set(states_view.TILES) == set(df["state"])
-    assert len(set(states_view.TILES.values())) == 51
-
-
 def test_rank_counts_from_the_nearer_end():
     values, ends = pd.Series([1.0, 2.0, 3.0, 4.0, 5.0]), ("lowest", "highest")
     assert states_view.rank_phrase(1.0, values, ends) == "Lowest of 5"
     assert states_view.rank_phrase(2.0, values, ends) == "2nd lowest of 5"
     assert states_view.rank_phrase(4.0, values, ends) == "2nd highest of 5"
-
-
-def test_blend_and_label_contrast():
-    assert states_view.blend(["#000000", "#ffffff"], 0.5) == "#808080"
-    assert states_view.text_on("#ffffff") == "#0b0c0c" and states_view.text_on("#004148") == "#ffffff"
 
 
 def test_revision_facts():

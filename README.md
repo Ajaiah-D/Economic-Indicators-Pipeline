@@ -34,9 +34,10 @@ scheduled GitHub Actions workflow.
 - **Cost of living & jobs**: pay against prices, what is getting more
   expensive, the monthly payment on a new mortgage, and 18 indicators grouped
   by prices, jobs, borrowing and growth, with a CSV download.
-- **States**: click a state on a tile map to see its unemployment, house
-  prices and income with its rank, and compare it with a second state. Every
-  state gets an equal tile, so DC and Rhode Island are as easy to pick as Texas.
+- **States**: hover over a U.S. map for any state's unemployment, house
+  prices or income, and click a state to see its rank and history or compare
+  it with a second one. DC, Delaware and Rhode Island also get a dot, because
+  they are too small to point at.
 - **Data revisions**: a "time machine" that shows unemployment, housing
   starts or payrolls exactly as they looked on any chosen date, and GDP growth
   and payroll gains as first reported against today's figures (computed within
@@ -130,7 +131,7 @@ Economic-Indicators-Pipeline/
 │   ├── today_view.py                  verdict, what changed, headline numbers
 │   ├── risk_view.py                   warning signs and track record
 │   ├── living_view.py                 cost of living & jobs
-│   ├── states_view.py                 tile map and state comparison
+│   ├── states_view.py                 U.S. map and state comparison
 │   ├── revisions_view.py              time machine and first reports
 │   ├── indicators.py                  every indicator: series, format, meaning
 │   ├── signal_model.py                the value behind each warning sign

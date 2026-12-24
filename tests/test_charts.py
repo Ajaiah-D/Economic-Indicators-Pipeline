@@ -54,6 +54,11 @@ def test_the_map_has_a_colour_key_covering_every_state(metric):
     spec = states_view.METRICS[metric]
     df = pd.read_parquet(states_view.data.DATA_DIR / "state_dashboard.parquet").sort_values(["state", "date"])
     latest = states_view.latest_by_state(df, spec["col"])
-    key = states_view.tile_map(latest, spec, []).data[1].marker
-    assert key.showscale and key.colorbar.title.text == spec["key"]
-    assert key.cmin <= latest[spec["col"]].min() and key.cmax >= latest[spec["col"]].max()
+    states, dots = states_view.us_map(latest, spec, ["TX"]).data
+    assert states.colorbar.title.text == spec["key"]
+    assert states.zmin <= latest[spec["col"]].min() and states.zmax >= latest[spec["col"]].max()
+    assert (dots.marker.cmin, dots.marker.cmax) == (states.zmin, states.zmax)
+    assert len(set(states.locations)) == 51
+    assert {row[0] for row in dots.customdata} == {"Delaware", "District of Columbia", "Rhode Island"}
+    # the chosen state is outlined, and drawn last so its neighbours don't cover the outline
+    assert states.locations[-1] == "TX" and states.marker.line.width[-1] == 3

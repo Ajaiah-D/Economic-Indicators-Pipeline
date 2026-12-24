@@ -1,9 +1,4 @@
-"""
-States: pick one on the map, see how it ranks, and compare it with another.
-
-The map gives every state one equal tile. A geographic map makes DC, Rhode
-Island and Delaware almost impossible to click, and lets Alaska dominate.
-"""
+"""States: pick one on the map, see how it ranks, and compare it with another."""
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -14,20 +9,10 @@ import data
 import theme
 import ui
 
-# (column, row) of each state's tile, roughly where the state sits
-TILES = {
-    "AK": (0, 0), "ME": (10, 0),
-    "VT": (9, 1), "NH": (10, 1),
-    "WA": (0, 2), "ID": (1, 2), "MT": (2, 2), "ND": (3, 2), "MN": (4, 2), "IL": (5, 2), "WI": (6, 2),
-    "MI": (7, 2), "NY": (8, 2), "RI": (9, 2), "MA": (10, 2),
-    "OR": (0, 3), "NV": (1, 3), "WY": (2, 3), "SD": (3, 3), "IA": (4, 3), "IN": (5, 3), "OH": (6, 3),
-    "PA": (7, 3), "NJ": (8, 3), "CT": (9, 3),
-    "CA": (0, 4), "UT": (1, 4), "CO": (2, 4), "NE": (3, 4), "MO": (4, 4), "KY": (5, 4), "WV": (6, 4),
-    "VA": (7, 4), "MD": (8, 4), "DE": (9, 4),
-    "AZ": (1, 5), "NM": (2, 5), "KS": (3, 5), "AR": (4, 5), "TN": (5, 5), "NC": (6, 5), "SC": (7, 5), "DC": (8, 5),
-    "OK": (3, 6), "LA": (4, 6), "MS": (5, 6), "AL": (6, 6), "GA": (7, 6),
-    "HI": (0, 7), "TX": (3, 7), "FL": (8, 7),
-}
+# too small to point at on a national map, so each also gets a dot: (latitude, longitude)
+DOTS = {"DC": (38.9, -77.0), "DE": (39.0, -75.5), "RI": (41.6, -71.5)}
+# a wheel over the map scrolls the page instead of zooming the map
+MAP_CONFIG = {**theme.PLOTLY_CONFIG, "scrollZoom": False}
 
 METRICS = {
     "Unemployment": {
@@ -80,63 +65,48 @@ def latest_by_state(df: pd.DataFrame, col: str) -> pd.DataFrame:
     return df.dropna(subset=[col]).groupby("state").tail(1).reset_index(drop=True)
 
 
-def text_on(hex_color: str) -> str:
-    """Near-black or white, whichever contrasts more with the fill."""
-    def channel(i: int) -> float:
-        c = int(hex_color[i:i + 2], 16) / 255
-        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-
-    luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
-    return "#0b0c0c" if (luminance + 0.05) / 0.053 >= 1.05 / (luminance + 0.05) else "#ffffff"
-
-
-def blend(ramp: list[str], position: float) -> str:
-    """The colour at `position` (0 to 1) along a ramp."""
-    x = min(max(position, 0.0), 1.0) * (len(ramp) - 1)
-    i = min(int(x), len(ramp) - 2)
-    a, b = ramp[i], ramp[i + 1]
-    return "#" + "".join(
-        f"{round(int(a[k:k + 2], 16) + (int(b[k:k + 2], 16) - int(a[k:k + 2], 16)) * (x - i)):02x}" for k in (1, 3, 5)
-    )
-
-
-def tile_map(latest: pd.DataFrame, spec: dict, selected: list[str]) -> go.Figure:
-    t, ramp = theme.tokens(), spec["ramp"][theme.mode()]
+def us_map(latest: pd.DataFrame, spec: dict, selected: list[str]) -> go.Figure:
+    t, ramp = theme.tokens(), theme.colorscale(spec["ramp"][theme.mode()])
     values = latest[spec["col"]]
     low, high = float(values.min()), float(values.max())
     if spec["diverging"]:
         high = max(abs(low), abs(high))
         low = -high
-    fills = [blend(ramp, (v - low) / ((high - low) or 1)) for v in values]
-    x = [TILES[s][0] for s in latest["state"]]
-    y = [TILES[s][1] for s in latest["state"]]
-    steady = dict(opacity=1)  # a click must not fade the other tiles
-    fig = go.Figure(go.Scatter(
-        x=x, y=y, mode="markers+text",
-        # invisible: the tiles are shapes, which scale with the chart, while
-        # markers have a fixed pixel size and would overlap on a phone
-        marker=dict(symbol="square", size=40, color="rgba(0,0,0,0)"),
-        text=latest["state"], textfont=dict(size=13, color=[text_on(f) for f in fills]),
-        customdata=[[name, spec["fmt"].format(v), rank_phrase(v, values, spec["ends"])]
-                    for name, v in zip(latest["state_name"], values)],
-        hovertemplate="<b>%{customdata[0]}</b><br>%{customdata[1]}<br>%{customdata[2]}<extra></extra>",
-        selected=dict(marker=steady), unselected=dict(marker=steady), showlegend=False,
-    ))
-    # the colour key: an empty trace, because the tiles are shapes
-    fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", showlegend=False, hoverinfo="skip", marker=dict(
-        color=[low], cmin=low, cmax=high, colorscale=theme.colorscale(ramp), showscale=True,
+    steady = dict(marker=dict(opacity=1))  # a click must not fade the other states
+    fig = go.Figure()
+
+    def look(rows: pd.DataFrame, thin: float) -> dict:
+        on = rows["state"].isin(selected)
+        return dict(
+            customdata=[[name, spec["fmt"].format(v), rank_phrase(v, values, spec["ends"])]
+                        for name, v in zip(rows["state_name"], rows[spec["col"]])],
+            hovertemplate="<b>%{customdata[0]}</b><br>%{customdata[1]}<br>%{customdata[2]}<extra></extra>",
+            selected=steady, unselected=steady,
+        ), dict(color=[t["INK"] if x else t["CARD"] for x in on], width=[3 if x else thin for x in on])
+
+    # neighbours share borders, so the chosen states are drawn last to keep their outline whole
+    states = latest.sort_values("state", key=lambda s: s.isin(selected), kind="stable")
+    shared, outline = look(states, 0.8)
+    fig.add_trace(go.Choropleth(
+        locationmode="USA-states", locations=states["state"], z=states[spec["col"]], zmin=low, zmax=high,
+        colorscale=ramp, marker=dict(line=outline),
         colorbar=dict(orientation="h", x=0.5, y=0, yanchor="top", len=0.9, thickness=12, outlinewidth=0, nticks=6,
                       title=dict(text=spec["key"], side="top", font=dict(color=t["INK_2"], size=13)),
                       tickfont=dict(color=t["INK_2"], size=12), **spec["ticks"]),
-    )))
-    theme.plotly_layout(fig, height=470, hovermode="closest")
-    for tx, ty, fill, state in zip(x, y, fills, latest["state"]):
-        on = state in selected
-        fig.add_shape(type="rect", x0=tx - 0.46, x1=tx + 0.46, y0=ty - 0.46, y1=ty + 0.46, layer="below",
-                      fillcolor=fill, line=dict(color=t["INK"], width=3 if on else 0))
+        **shared,
+    ))
+    dots = latest[latest["state"].isin(DOTS)]
+    shared, outline = look(dots, 1.5)
+    fig.add_trace(go.Scattergeo(
+        lat=[DOTS[s][0] for s in dots["state"]], lon=[DOTS[s][1] for s in dots["state"]], mode="markers",
+        marker=dict(size=12, color=dots[spec["col"]], cmin=low, cmax=high, colorscale=ramp, line=outline),
+        showlegend=False, **shared,
+    ))
+    theme.plotly_layout(fig, height=430, hovermode="closest")
     fig.update_layout(margin=dict(l=0, r=0, t=0, b=70))
-    fig.update_xaxes(visible=False, range=[-0.55, 10.55], fixedrange=True)
-    fig.update_yaxes(visible=False, showgrid=False, range=[7.6, -0.6], fixedrange=True)
+    fig.update_geos(scope="usa", bgcolor="rgba(0,0,0,0)", showland=False, showlakes=False, showframe=False,
+                    showcoastlines=False,
+                    lonaxis_range=[-120, -73])  # a tighter frame, so the map fills the card; wider zooms cut states off
     return fig
 
 
@@ -209,7 +179,7 @@ def _table(df: pd.DataFrame) -> None:
 
 
 def render() -> None:
-    ui.header("States", "Click a state to see how it is doing, and add a second one to compare.")
+    ui.header("States", "Hover over a state for its number. Click it to see more, and add a second one to compare.")
     df = data.load("state")
     if df is None:
         st.info("State data appears after the next daily refresh.")
@@ -230,9 +200,9 @@ def render() -> None:
     with left, ui.card("map"):
         latest = latest_by_state(df, spec["col"])
         codes = latest.loc[latest["state_name"].isin(chosen), "state"].tolist()
-        st.plotly_chart(tile_map(latest, spec, codes), key=MAP_KEY,
-                        on_select=_pick_from_map, selection_mode="points", config=theme.PLOTLY_CONFIG,
-                        alt=f"Tile map of the states coloured by {metric.lower()}")
+        st.plotly_chart(us_map(latest, spec, codes), key=MAP_KEY,
+                        on_select=_pick_from_map, selection_mode="points", config=MAP_CONFIG,
+                        alt=f"Map of the U.S. with each state coloured by {metric.lower()}")
         st.caption(ui.text(_legend(latest, spec)))
     with right:
         for column, name in zip(st.columns(len(chosen)), chosen):
