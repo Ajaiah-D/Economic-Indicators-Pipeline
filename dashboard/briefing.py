@@ -180,11 +180,11 @@ def _flag_clause(indicator: str, activated: bool) -> str:
     trend = TREND_FLAG_DIRECTION.get(indicator)
     if trend:
         if activated:
-            return f"; its 3-month trend is now {trend}, <strong>activating a stress flag</strong>"
-        return f"; its 3-month trend is no longer {trend}, clearing a stress flag"
+            return f"; its 3-month trend is now {trend}, <strong>turning on a warning sign</strong>"
+        return f"; its 3-month trend is no longer {trend}, turning off a warning sign"
     if activated:
-        return "; <strong>stress flag activated</strong>"
-    return "; stress flag cleared"
+        return "; <strong>this warning sign is now on</strong>"
+    return "; this warning sign is now off"
 
 
 def _tone(delta: float, bad_direction: int) -> str:
@@ -221,10 +221,11 @@ def _unemployment(hist: pd.DataFrame) -> tuple[BriefingItem | None, bool]:
     ]
     verb = "rose" if delta > 0 else ("fell" if delta < 0 else "held")
     base = (
-        f"<strong>U-3 unemployment</strong> {verb} to {cur:.1f}%"
+        f"<strong>Unemployment</strong> {verb} to {cur:.1f}%"
         + (f" (from {prv:.1f}%)" if delta != 0 else "")
     )
-    notable = abs(delta) >= 0.1 or any(notes)
+    # rounded: 4.1 - 4.0 is 0.0999... in floating point
+    notable = round(abs(delta), 2) >= 0.1 or any(notes)
     return BriefingItem(_join_notes(base, notes), _tone(delta, +1)), notable
 
 
@@ -242,31 +243,50 @@ def _u6_unemployment(hist: pd.DataFrame) -> tuple[BriefingItem | None, bool]:
     ]
     verb = "rose" if delta > 0 else ("fell" if delta < 0 else "held")
     base = (
-        f"<strong>U-6 unemployment</strong> (includes discouraged and "
+        f"<strong>Broader unemployment</strong> (U-6, which adds discouraged and "
         f"involuntary part-time workers) {verb} to {cur:.1f}%"
         + (f" (from {prv:.1f}%)" if delta != 0 else "")
     )
-    notable = abs(delta) >= 0.1 or any(notes)
+    # rounded: 4.1 - 4.0 is 0.0999... in floating point
+    notable = round(abs(delta), 2) >= 0.1 or any(notes)
     return BriefingItem(_join_notes(base, notes), _tone(delta, +1)), notable
+
+
+def year_over_year(dates: pd.Series, values: pd.Series) -> pd.Series:
+    """Percent change from the same month a year earlier, matched on the DATE.
+
+    Counting back 12 rows is wrong as soon as a month is missing: October 2025
+    CPI was never published, so row-counting compared October 2026 with
+    September 2025. A month with no base a year earlier is NaN."""
+    by_date = pd.Series(values.to_numpy(dtype=float), index=pd.DatetimeIndex(dates))
+    base = by_date.reindex(by_date.index - pd.DateOffset(years=1))
+    return pd.Series((by_date.to_numpy() / base.to_numpy() - 1) * 100, index=values.index)
 
 
 def _inflation(hist: pd.DataFrame) -> tuple[BriefingItem | None, bool]:
     s = _series(hist, "cpi")
-    if len(s) < 14:
+    if s.empty:
         return None, False
-    yoy = (s["cpi"] / s["cpi"].shift(12) - 1) * 100
-    cur, prv = yoy.iloc[-1], yoy.iloc[-2]
-    if pd.isna(cur) or pd.isna(prv):
+    yoy = year_over_year(s["date"], s["cpi"])
+    valid = yoy.dropna()
+    if len(valid) < 2 or pd.isna(yoy.iloc[-1]):
         return None, False
+    # compare the rates as displayed, so the text never says "picked up to
+    # 3.7% (from 3.7%)"; + 0.0 turns -0.0 into 0.0
+    cur, prv = round(valid.iloc[-1], 1) + 0.0, round(valid.iloc[-2], 1) + 0.0
+    cur_date, prv_date = s["date"][valid.index[-1]], s["date"][valid.index[-2]]
     delta = cur - prv
-    # avoid "-0.0%" when inflation rounds to zero from below
-    cur, prv = (0.0 if abs(v) < 0.05 else v for v in (cur, prv))
-    notes = [_extreme_note(s["date"][yoy.notna()], yoy.dropna(), unit_word="rate")]
-    verb = "picked up" if delta > 0 else ("cooled" if delta < 0 else "held")
-    base = (
-        f"<strong>CPI inflation</strong> {verb} to {cur:.1f}% year-over-year"
-        + (f" (from {prv:.1f}%)" if delta != 0 else "")
-    )
+    skipped = _months_between(prv_date, cur_date) > 1
+    notes = [_extreme_note(s["date"][yoy.notna()], valid, unit_word="rate")]
+    verb = "picked up to" if delta > 0 else ("cooled to" if delta < 0 else "held at")
+    base = f"<strong>CPI inflation</strong> {verb} {cur:.1f}% year-over-year"
+    if delta != 0:
+        base += f" (from {prv:.1f}%" + (f" in {_month(prv_date)})" if skipped else ")")
+    elif skipped:
+        base += f", the same as in {_month(prv_date)}"
+    if skipped:
+        base += (f"; {_month(cur_date - pd.DateOffset(months=1))} has no year-over-year rate "
+                 "because a month of CPI was never published")
     notable = abs(delta) >= 0.15 or any(notes)
     return BriefingItem(_join_notes(base, notes), _tone(delta, +1)), notable
 
@@ -322,7 +342,7 @@ def _housing(hist: pd.DataFrame) -> tuple[BriefingItem | None, bool]:
         _extreme_note(s["date"], s["housing_starts"]),
     ]
     verb = "rose" if pct > 0 else ("fell" if pct < 0 else "held")
-    base = f"<strong>Housing starts</strong> {verb} {abs(pct):.1f}% to {cur:,.0f}K (annualized)"
+    base = f"<strong>Housing starts</strong> {verb} {abs(pct):.1f}% to a yearly pace of {cur:,.0f}K"
     notable = abs(pct) >= 3.0 or any(notes)
     return BriefingItem(_join_notes(base, notes), _tone(-pct, +1)), notable
 
@@ -362,8 +382,8 @@ def _yield_spread(hist: pd.DataFrame) -> tuple[BriefingItem | None, bool]:
         notes.insert(0, "the curve is no longer inverted")
     verb = "widened" if delta > 0 else ("narrowed" if delta < 0 else "held")
     base = (
-        f"<strong>The 10Y-3M yield spread</strong> {verb} to {cur:+.2f}pt"
-        + (f" (from {prv:+.2f}pt)" if delta != 0 else "")
+        f"<strong>The yield curve</strong> (10-year minus 3-month rate) {verb} to {cur:+.2f} pts"
+        + (f" (from {prv:+.2f} pts)" if delta != 0 else "")
     )
     notable = abs(delta) >= 0.15 or any(notes) or (prv >= 0) != (cur >= 0)
     return BriefingItem(_join_notes(base, notes), _tone(delta, -1)), notable

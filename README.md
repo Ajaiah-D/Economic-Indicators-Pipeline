@@ -1,12 +1,12 @@
 # Economic Indicators Pipeline
 
-An end-to-end data pipeline over 160+ Federal Reserve (FRED/ALFRED) data
-series: national macro indicators with a backtested recession-risk signal
-and an auto-written monthly briefing, state-level unemployment, house
-prices, and income for all 50 states + DC, and point-in-time vintage data
-showing how first-print numbers were later revised. Ingestion and
-transformation feed dbt models, and a three-page Streamlit dashboard serves
-the result, refreshed daily by a scheduled GitHub Actions workflow.
+An end-to-end data pipeline over 170+ Federal Reserve (FRED/ALFRED) data
+series: national indicators with a backtested recession signal, prices, pay,
+jobs and borrowing costs, state-level unemployment, house prices and income
+for all 50 states + DC, and point-in-time vintage data showing how first
+reports were later corrected. Ingestion and transformation feed dbt models,
+and a five-page Streamlit dashboard serves the result, refreshed daily by a
+scheduled GitHub Actions workflow.
 
 **Live dashboard:** https://economic-indicators-pipeline.streamlit.app/
 
@@ -14,55 +14,55 @@ the result, refreshed daily by a scheduled GitHub Actions workflow.
 
 ## Architecture
 
-1. **Ingestion** (`ingestion/`) pulls from the FRED API and writes timestamped CSVs to S3: `fetch_fred.py` for the nine national series, `fetch_fred_states.py` for ~150 state-level series (rate-limited batch), and `fetch_fred_vintages.py` for ALFRED vintage data (every value each series has ever published).
+1. **Ingestion** (`ingestion/`) pulls from the FRED API and writes timestamped CSVs to S3: `fetch_fred.py` for the nine national series, `fetch_fred_states.py` for ~150 state-level series (rate-limited batch), `fetch_fred_context.py` for ten cost-of-living and jobs series, and `fetch_fred_vintages.py` for ALFRED vintage data (every value each series has ever published).
 2. **Orchestration** in production is the GitHub Actions workflow in step 6. `dags/fred_ingestion_dag.py` is an Airflow DAG (TaskFlow API, one fetch/write task pair per indicator, retries with exponential backoff) for running the national ingestion locally; nothing schedules it. A test keeps its series list identical to the ingestion script's.
-3. **Transform** (`spark/`) reads the raw CSVs and writes processed Parquet back to S3: national wide table with MoM % change, 3-month rolling averages, and the 10Y-3M Treasury spread; a long state table with per-state YoY changes computed at each indicator's native frequency; and a long vintage table keyed by (series, observation date, release date).
-4. **Modeling** (`dbt/`) builds staging views and materialized marts with dbt-duckdb: the national mart adds seven binary stress flags + a composite signal score, the state mart adds per-date ranks across the 51-state field, and the vintage mart adds first-print / latest-revision window columns.
+3. **Transform** (`spark/`) reads the raw CSVs and writes processed Parquet back to S3: national wide table with MoM % change, 3-month rolling averages, and the 10Y-3M Treasury spread; a long state table with per-state YoY changes computed at each indicator's native frequency; a long vintage table keyed by (series, observation date, release date); and a long table of the cost-of-living and jobs series at their own weekly, monthly or quarterly frequency.
+4. **Modeling** (`dbt/`) builds staging views and materialized marts with dbt-duckdb: the national mart adds seven binary stress flags + a composite signal score, the state mart adds per-date ranks across the 51-state field, the vintage mart adds first-print / latest-revision window columns, and the context mart matches each reading to the one a year earlier by date.
 5. **Dashboard** (`dashboard/`) is a multi-page Streamlit + Plotly app (see "Dashboard pages" below).
 6. **Refresh** (`.github/workflows/refresh_data.yml`) runs ingestion, transform, dbt and the snapshot export daily and commits small snapshots back to the repo, so the deployed dashboard normally has current data without needing any credentials at deploy time.
 
 ## Dashboard pages
 
-- **National overview**: KPI tiles, per-indicator trends, the recession-risk
-  signal with flag-history heatmap, and a **monthly briefing written
-  automatically from the data**: it diffs the latest complete month against
-  the prior one and scans each series' full history so it can say "housing
-  starts fell 15%, the sharpest monthly drop since 2024, activating a stress
-  flag" instead of just showing numbers. Unemployment is shown as both
-  U-3 (the standard headline rate) and U-6 (adds discouraged
-  workers and involuntary part-time employment, a broader read on labor
-  slack) side by side; the recession-signal flag stays keyed to U-3 since
-  that's what it was backtested against.
-- **State by state**: unemployment (monthly), FHFA house-price growth
-  (quarterly), and per-capita income (annual) for all 50 states + DC; each
-  state ranked against the field, charted against the U.S., and mapped on a
-  choropleth.
-- **Data revisions**: built on ALFRED vintage data. GDP growth and payroll
-  gains as first reported vs today's estimate (computed within vintages, so
-  benchmark rebasings of the level can't distort it), NBER recessions shaded
-  on every chart, and a "time machine" that reconstructs unemployment,
-  housing starts, or payrolls exactly as they looked on any chosen date.
-  For example, the economy as visible in September 2008 vs what we now know was
-  happening, with a table of the biggest then-vs-now gaps in that window.
+- **Today**: a one-line verdict, what changed this month (**written
+  automatically from the data**, scanning each series' full history so it can
+  say "the sharpest monthly drop since Dec 2021"), the recession signal, and
+  the eight numbers that matter most to a household. Every card opens a side
+  panel with its history, what it means and the underlying numbers.
+- **Recession risk**: the seven warning signs with the value behind each one
+  and the level where it trips, the score since 1959 against NBER recessions,
+  and the signal's track record, false alarms included.
+- **Cost of living & jobs**: pay against prices, what is getting more
+  expensive, the monthly payment on a new mortgage, and 18 indicators grouped
+  by prices, jobs, borrowing and growth, with a CSV download.
+- **States**: click a state on a tile map to see its unemployment, house
+  prices and income with its rank, and compare it with a second state. Every
+  state gets an equal tile, so DC and Rhode Island are as easy to pick as Texas.
+- **Data revisions**: a "time machine" that shows unemployment, housing
+  starts or payrolls exactly as they looked on any chosen date, and GDP growth
+  and payroll gains as first reported against today's figures (computed within
+  vintages, so rebasings of the level can't distort them).
+
+The chosen state, comparison, map measure and time range are kept in the URL,
+so a view can be shared as a link.
 
 ### Look and feel
 
-The dashboard uses a plain official-statistics style, in the spirit of
-GOV.UK and Rijksoverheid: Arial, square corners, and rules and grey panels
-instead of shadows. It has a light and a dark mode. It follows your system
-setting, and you can switch with the ⋮ menu (top right): System, Light or
-Dark. Where a tile shows a change, its arrow points the way the number
-moved, and its colour says whether that move is good for the economy
-(green), bad (red) or neither (grey). The value is always shown as text too.
+Every page opens with a navy band that holds a centered menu and the page's
+headline, above white cards on a pale blue page. Icon colors group the
+indicators: prices, jobs, borrowing and growth. It is built from Streamlit's
+own components plus a small stylesheet in `dashboard/ui.py`, with serif
+headings and a chart palette checked for color blindness. It has a light and a dark mode: it follows your
+system setting, and you can switch with the ⋮ menu (top right). A change is
+green when it is good for households or the economy, red when it is bad and
+grey when it is neither; the arrow and the number always say the same thing.
 
 | Light | Dark |
 |---|---|
-| ![National overview in light mode](docs/screenshots/national-light.png) | ![National overview in dark mode](docs/screenshots/national-dark.png) |
+| ![Today page in light mode](docs/screenshots/today-light.png) | ![Today page in dark mode](docs/screenshots/today-dark.png) |
 
-After a switch from the menu, the page's own panels change straight away.
-The Plotly charts pick up the new colours the next time you change a filter
-or control (anything that reruns the app), because Streamlit only tells the
-app the mode when it reruns; the same goes for the state map.
+After a switch from the menu, the Plotly charts pick up the new colors the
+next time a control reruns the app, because Streamlit only reports the mode
+then.
 
 ## FRED Indicators
 
@@ -82,6 +82,12 @@ GS10 minus TB3MS gives the yield-curve spread used in the recession signal below
 
 Beyond these, the pipeline also ingests:
 
+- **Cost of living and jobs** (10 series): `CPILFESL` core CPI, `PCEPILFE` core
+  PCE, `CUSR0000SAF11` groceries, `CUSR0000SEHA` rent, `GASREGW` gas price
+  (weekly), `MORTGAGE30US` 30-year mortgage rate (weekly), `CES0500000003`
+  hourly earnings, `PAYEMS` payrolls, `ICSA` jobless claims (weekly) and `GDPC1`
+  real GDP (quarterly). They live in their own table, so weekly dates cannot
+  shift the month-by-month lags the recession signal depends on.
 - **State-level** (~150 series): `{ST}UR` unemployment rate (monthly), `{ST}STHPI`
   FHFA all-transactions house price index (quarterly), and `{ST}PCPI` per-capita
   personal income (annual) for all 50 states + DC. State-level unemployment is
@@ -99,6 +105,7 @@ Economic-Indicators-Pipeline/
 ├── ingestion/
 │   ├── fetch_fred.py                  national series -> S3
 │   ├── fetch_fred_states.py           ~150 state series -> S3 (rate-limited)
+│   ├── fetch_fred_context.py          cost-of-living and jobs series -> S3
 │   ├── fetch_fred_vintages.py         ALFRED vintage data -> S3
 │   └── fred_retry.py                  retries transient FRED errors (429/5xx, network)
 ├── dags/
@@ -107,23 +114,31 @@ Economic-Indicators-Pipeline/
 │   ├── transform_indicators.py        PySpark version, for a Databricks cluster
 │   ├── transform_indicators_local.py  pandas equivalent, used by the daily refresh
 │   ├── transform_states_local.py      state long table + per-state YoY changes
+│   ├── transform_context_local.py     cost-of-living and jobs long table
 │   └── transform_vintages_local.py    vintage long table (obs date x release date)
 ├── dbt/
 │   ├── dbt_project.yml
 │   ├── profiles.yml
 │   └── models/
 │       ├── staging/                   stg_fred_indicators, stg_state_indicators,
-│       │                              stg_fred_vintages
+│       │                              stg_fred_vintages, stg_context_indicators
 │       ├── intermediate/int_indicator_trends.sql
 │       └── marts/                     economic_dashboard, state_dashboard,
-│                                      vintage_dashboard
+│                                      vintage_dashboard, context_dashboard
 ├── dashboard/
-│   ├── app.py                         entry point + national page + navigation
+│   ├── app.py                         entry point + navigation
+│   ├── today_view.py                  verdict, what changed, headline numbers
+│   ├── risk_view.py                   warning signs and track record
+│   ├── living_view.py                 cost of living & jobs
+│   ├── states_view.py                 tile map and state comparison
+│   ├── revisions_view.py              time machine and first reports
+│   ├── indicators.py                  every indicator: series, format, meaning
+│   ├── signal_model.py                the value behind each warning sign
+│   ├── backtest.py                    the signal's record against NBER recessions
 │   ├── briefing.py                    auto-written monthly briefing engine
-│   ├── states_view.py                 state-by-state page
-│   ├── revisions_view.py              data-revisions page
-│   ├── theme.py                       light/dark tokens, palettes, chart layout
-│   └── ui.py                          page CSS and HTML blocks
+│   ├── cards.py, charts.py, ui.py     shared cards, charts and page furniture
+│   ├── data.py                        loads the committed snapshots
+│   └── theme.py                       light/dark tokens, palettes, chart layout
 ├── scripts/
 │   ├── backtest_signal.py             reproduces the recession-signal backtest
 │   ├── export_dashboard_snapshot.py   dbt marts -> committed Parquet snapshots
@@ -133,6 +148,7 @@ Economic-Indicators-Pipeline/
 │   ├── economic_dashboard.parquet     committed snapshots, refreshed daily
 │   ├── state_dashboard.parquet
 │   ├── vintage_dashboard.parquet
+│   ├── context_dashboard.parquet
 │   └── last_updated.json
 ├── docs/screenshots/                  README screenshots
 ├── .github/workflows/
@@ -182,6 +198,7 @@ cp .env.example .env
 ```bash
 python ingestion/fetch_fred.py           # 9 national series
 python ingestion/fetch_fred_states.py    # ~150 state series (takes ~90s, rate-limited)
+python ingestion/fetch_fred_context.py   # 10 cost-of-living and jobs series
 python ingestion/fetch_fred_vintages.py  # ALFRED vintages for 4 series
 ```
 
@@ -211,6 +228,7 @@ anything at this scale:
 ```bash
 python spark/transform_indicators_local.py
 python spark/transform_states_local.py
+python spark/transform_context_local.py
 python spark/transform_vintages_local.py
 ```
 
@@ -237,7 +255,8 @@ dbt build
 
 `dbt build` runs the models and then the data tests: not-null keys on each
 mart, a unique date on the national mart, one-row-per-key checks on the state
-and vintage grains, the signal score equalling the count of active flags, the
+and other long-table grains, all ten cost-of-living and jobs series present,
+the signal score equalling the count of active flags, the
 GDP flag held for all three months of a quarter, all 51 states present, and a
 freshness check that fails if the newest month is over 120 days old.
 The daily workflow runs the same command, so a failing test blocks the
@@ -249,7 +268,7 @@ snapshot from being committed.
 python scripts/export_dashboard_snapshot.py
 ```
 
-Copies the dbt mart tables to `data/*.parquet` (national, state, vintage)
+Copies the dbt mart tables to `data/*.parquet` (national, state, vintage, context)
 and writes `data/last_updated.json` (timestamp, row counts, date ranges).
 These are the files a deployed dashboard actually reads.
 
@@ -259,15 +278,11 @@ These are the files a deployed dashboard actually reads.
 streamlit run dashboard/app.py
 ```
 
-The national page loads data in this order: `dbt/target/economic_dashboard.parquet`
-if that file exists (no script in this repo writes it, so normally it does
-not), then the committed snapshot in `data/`, then S3 (if `AWS_*` env vars
-are set), then synthetic demo data as a last resort so the UI is still
-browsable with zero setup.
+The app reads the committed snapshots in `data/`, so it needs no credentials.
 
 To check the look in both modes, `scripts/screenshot_dashboard.py` starts
-the app and saves light and dark screenshots of every page, plus one
-phone-width shot of the national page. It needs a Python with Playwright
+the app and saves light, dark and phone-width screenshots of every page.
+`--only light|dark|phone` takes one set; give parallel runs different `--port`s. It needs a Python with Playwright
 and Chromium (`pip install playwright` and `playwright install chromium`):
 
 ```bash
@@ -321,6 +336,13 @@ just how many are active at once, 0-7:
 | Housing starts declining     | 3-month avg < 3-month avg from 3 months prior                    |
 | Consumer sentiment falling   | 3-month avg < 3-month avg from 3 months prior                    |
 | Yield curve inverted         | 10Y minus 3M Treasury spread < -0.25pt                           |
+
+BLS never published October 2025 CPI or unemployment, because of the government
+shutdown. For the inflation and unemployment flags only, a single missing month
+is bridged with the midpoint of its neighbors; otherwise the gap switches the
+flags off, both that autumn and again a year later when October 2025 becomes the
+comparison month. The published columns stay empty, and year-over-year rates
+that need the missing month are not shown.
 
 A score of 4 or more trips the **Recession Watch** flag.
 

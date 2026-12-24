@@ -3,11 +3,9 @@
 AppTest cannot switch between st.navigation pages that are functions
 (switch_page only takes file paths), so each page function is called
 directly through AppTest.from_function; one more test runs the real entry
-point, which renders the default (national) page through st.navigation.
+point, which renders the default (Today) page through st.navigation.
 """
 
-import ast
-import re
 import socket
 from pathlib import Path
 
@@ -15,7 +13,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 APP = Path(__file__).resolve().parent.parent / "dashboard" / "app.py"
-PAGES = ["national_page", "states_page", "revisions_page"]
+PAGES = ["today_page", "risk_page", "living_page", "states_page", "revisions_page"]
 
 
 _REAL_GETADDRINFO = socket.getaddrinfo
@@ -40,7 +38,6 @@ def _render(page_name: str) -> None:
     # runs inside AppTest: only names imported here are available
     import app
 
-    app.apply_theme()
     getattr(app, page_name)()
 
 
@@ -64,65 +61,66 @@ def test_entry_point_renders_the_default_page():
     assert len(at.markdown) > 0
 
 
-PAGE_TITLES = {
-    "national_page": "National overview",
-    "states_page": "State by state",
-    "revisions_page": "Data revisions",
-}
+def test_the_menu_links_to_all_five_pages():
+    at = AppTest.from_file(str(APP), default_timeout=60).run()
+    links = [e.proto.label for e in at.get("page_link")]
+    assert links[:5] == ["Today", "Recession risk", "Cost of living & jobs", "States", "Data revisions"]
 
 
-def _html(at: AppTest) -> str:
-    return "\n".join(m.value for m in at.markdown)
+def _text(at: AppTest) -> str:
+    return "\n".join(e.value for kind in ("title", "markdown", "caption") for e in getattr(at, kind))
 
 
-@pytest.mark.parametrize("page_name, title", list(PAGE_TITLES.items()))
-def test_page_has_the_civic_layout(page_name, title):
+@pytest.mark.parametrize("page_name", PAGES)
+def test_every_page_has_one_title_and_the_source(page_name):
     at = _run_page(page_name)
+    assert len(at.title) == 1
+    text = _text(at)
+    assert "Federal Reserve Economic Data" in text
+    # the footer names the pipeline that actually runs, not the Airflow DAG
+    assert "GitHub Actions" in text and "Airflow" not in text
+
+
+def test_today_shows_a_card_for_each_headline_number():
+    from indicators import INDICATORS, TODAY
+
+    labels = [m.label for m in _run_page("today_page").metric]
+    assert labels == ["Warning signs"] + [INDICATORS[k].label for k in TODAY]
+
+
+def test_history_opens_the_details_panel():
+    at = _run_page("today_page")
+    at.button(key="today_mortgage_rate").click().run()
     assert not at.exception, [e.value for e in at.exception]
-    html = _html(at)
-    assert '<header class="civic-masthead">US Economic Indicators</header>' in html
-    assert f'aria-current="page">{title}</span>' in html
-    assert f'role="heading" aria-level="1">{title}</div>' in html
-    assert 'class="civic-tiles"' in html
-    assert 'class="civic-footer"' in html
-    # the footer describes the pipeline that actually runs (GitHub Actions),
-    # not the showcase-only Airflow DAG
-    footer = html[html.index('<footer class="civic-footer">'):]
-    footer = footer[: footer.index("</footer>")]
-    assert "FRED → S3 → pandas → dbt (DuckDB) → Streamlit" in footer
-    assert "GitHub Actions" in footer
-    assert "Airflow" not in footer
-    assert len(at.metric) == 0  # tiles are HTML now, not st.metric
-    for old in ("hero-title", "section-label", "tile-asof"):
-        assert old not in html
+    assert "Freddie Mac" in _text(at)
 
 
-def test_national_page_has_one_tile_per_indicator_and_the_banner():
-    html = _html(_run_page("national_page"))
-    assert html.count('<div class="civic-tile" role="listitem">') == 8
-    assert 'class="civic-banner"' in html
-    assert 'class="civic-brief"' in html
-    assert "about 43% of flagged months turning out to be false alarms" in html
+def test_comparing_two_states_shows_both():
+    at = _run_page("states_page")
+    at.selectbox(key="state").set_value("Texas").run()
+    at.selectbox(key="compare").set_value("Florida").run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert [s.value for s in at.subheader][:2] == ["Texas", "Florida"]
+    assert len(at.metric) == 6
 
 
-def _page_config_kwargs() -> dict:
-    tree = ast.parse(APP.read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "set_page_config":
-            return {kw.arg: ast.literal_eval(kw.value) for kw in node.keywords}
-    raise AssertionError("no st.set_page_config call in app.py")
+@pytest.mark.parametrize("page_name", ["today_page", "living_page"])
+def test_pages_still_work_before_the_new_series_arrive(page_name, monkeypatch):
+    import streamlit as st
+
+    import data
+
+    real = data.load
+    monkeypatch.setattr(data, "load", lambda name: None if name == "context" else real(name))
+    st.cache_data.clear()
+    try:
+        at = _run_page(page_name)
+        assert not at.exception, [e.value for e in at.exception]
+        assert "No data yet" in [m.value for m in at.metric]
+    finally:
+        st.cache_data.clear()
 
 
-def test_sidebar_width_is_set_natively():
-    # replaces the old 350px CSS rule; int widths need Streamlit >= 1.53
-    assert _page_config_kwargs()["initial_sidebar_state"] == 350
-
-
-def test_streamlit_floor_supports_the_sidebar_width():
+def test_streamlit_floor_supports_cards():
     requirements = (APP.parent.parent / "requirements.txt").read_text(encoding="utf-8")
-    assert re.search(r"^streamlit>=1\.53,<2$", requirements, re.MULTILINE)
-
-
-def test_pages_render_inside_the_civic_container():
-    source = APP.read_text(encoding="utf-8")
-    assert source.count("st.container(key=ui.PAGE_CONTAINER_KEY)") == 3
+    assert "\nstreamlit>=1.69,<2\n" in requirements

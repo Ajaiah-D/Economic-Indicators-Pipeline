@@ -1,51 +1,47 @@
 """
 Design tokens, theme selection, chart palettes and chart helpers for every
-dashboard page (the "Civic" visual system).
+dashboard page.
 
 LIGHT and DARK mirror the [theme.light] / [theme.dark] tables in
 .streamlit/config.toml; tests/test_theme.py fails if they drift. tokens()
-picks one set per script run from st.context.theme.type. The page CSS in
-ui.py carries BOTH sets through CSS light-dark(), so the app's own HTML
-follows a theme switch at once; Plotly figures use tokens() and follow it on
-the next rerun (Streamlit only reports the theme with a rerun).
+picks one set per script run from st.context.theme.type. Streamlit's own
+elements follow a theme switch at once; Plotly figures use tokens() and
+follow it on the next rerun (Streamlit only reports the theme with a rerun).
 """
 
 from __future__ import annotations
 
-import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-FONT = "Arial, Helvetica, sans-serif"
-FOCUS = "#ffdd00"  # GOV.UK focus yellow, the same in both modes
+FONT = '"Source Sans", "Source Sans Pro", sans-serif'  # what Streamlit's "sans-serif" resolves to
 
-# The spec's tokens, verbatim. CAUTION is the amber middle step the signal
-# banner uses for "Elevated risk", always next to its text label.
+# PAGE is the tint behind everything, painted by ui.styles(). Streamlit's own
+# background is CARD, because tables and sparklines paint themselves with it.
+# SURFACE fills inputs. CAUTION is the amber middle step, always next to its text label.
 LIGHT = {
-    "PAGE": "#ffffff",
-    "SURFACE": "#f3f3f3",
-    "RIBBON": "#2e3f52",
+    "PAGE": "#eef3f9",
+    "CARD": "#ffffff",
+    "SURFACE": "#ffffff",
     "HEADING": "#2e3f52",
     "INK": "#0b0c0c",
     "INK_2": "#505a5f",
-    "BORDER": "#cdd3d9",
+    "BORDER": "#cdd9e6",
     "ACCENT": "#2b5f8a",
-    "TILE_RULE": "#5b7a96",
     "GOOD": "#00703c",
     "BAD": "#c2361f",
     "NEUTRAL": "#505a5f",
     "CAUTION": "#8a5a00",
 }
 DARK = {
-    "PAGE": "#151b22",
-    "SURFACE": "#1e2630",
-    "RIBBON": "#0f141a",
+    "PAGE": "#0e1723",
+    "CARD": "#182434",
+    "SURFACE": "#1f2e41",
     "HEADING": "#eef1f4",
     "INK": "#eef1f4",
     "INK_2": "#a8b3bf",
-    "BORDER": "#3a4652",
+    "BORDER": "#33455a",
     "ACCENT": "#9fc1e0",
-    "TILE_RULE": "#8fa9c2",
     "GOOD": "#5cc98f",
     "BAD": "#ff8a78",
     "NEUTRAL": "#a8b3bf",
@@ -68,63 +64,17 @@ def tokens(theme_mode: str | None = None) -> dict[str, str]:
 
 
 # --------------------------------------------------------------------------- #
-# Change arrows. The arrow always shows the actual direction; the colour says
-# whether that move is good for the economy. The text value is always shown
-# next to it, so colour is never the only cue. Keys are the series in
-# app.INDICATOR_META (a test keeps them identical); the directions agree with
-# briefing.py's warn/good tones, with one exception: cpi is "none" by design
-# (its index rises almost every month, so "down = good" would paint it red
-# nearly always), while the briefing still calls a CPI rise a warning.
-# --------------------------------------------------------------------------- #
-GOOD_DIRECTION: dict[str, str] = {
-    "cpi": "none",
-    "unemployment_rate": "down",
-    "u6_rate": "down",
-    "gdp": "up",
-    "fed_funds_rate": "none",
-    "housing_starts": "up",
-    "consumer_sentiment": "up",
-    "yield_spread": "up",
-}
-
-ARROW_UP = "▲"
-ARROW_DOWN = "▼"
-ARROW_FLAT = "▬"
-
-
-def _is_zero_or_missing(delta: float | None) -> bool:
-    # pd.isna covers None, NaN and pandas NA, which float() would raise on
-    return delta is None or bool(pd.isna(delta)) or float(delta) == 0.0
-
-
-def arrow(delta: float | None) -> str:
-    if _is_zero_or_missing(delta):
-        return ARROW_FLAT
-    return ARROW_UP if float(delta) > 0 else ARROW_DOWN
-
-
-def change_tone(good_direction: str, delta: float | None) -> str:
-    """"good" if the move matches the good direction, "bad" if it goes
-    against it, "neutral" for no change or an indicator with no good side."""
-    if good_direction not in ("up", "down", "none"):
-        raise ValueError(f"unknown good direction {good_direction!r}")
-    if good_direction == "none" or _is_zero_or_missing(delta):
-        return "neutral"
-    rising = float(delta) > 0
-    return "good" if rising == (good_direction == "up") else "bad"
-
-
-# --------------------------------------------------------------------------- #
 # Chart palettes, one list per mode. Validated with the dataviz skill's
-# validate_palette.js against each mode's PAGE and SURFACE (civic-ui plan,
+# validate_palette.js against each mode's PAGE and CARD (civic-ui plan,
 # Task 3); re-run it after changing any hex.
-#   light vs #ffffff and #f3f3f3: all PASS; worst adjacent CVD dE 18.1
+#   light vs #eef3f9 and #ffffff: all PASS; worst adjacent CVD dE 18.1
 #     (#009b9f/#7a6100, deutan), normal-vision dE 20.8, all >= 3:1
-#   dark vs #151b22 and #1e2630: all PASS; worst adjacent CVD dE 16.7
+#   dark vs #0e1723 and #182434: all PASS; worst adjacent CVD dE 16.7
 #     (#5e8fed/#b3487e, deutan), normal-vision dE 20.9, all >= 3:1
-#   every sequential ramp and diverging arm: --ordinal ALL CHECKS PASS
+#   every sequential ramp and diverging arm: --ordinal ALL CHECKS PASS on
+#     CARD. The light teal ramp misses 2:1 on PAGE, so the map sits on a card.
 # Series never reuse GOOD/BAD (OKLab dE >= 12 from both, in either mode);
-# no slot is a pure blue. Slot order = app.INDICATOR_META order.
+# no slot is a pure blue. Pages take slots in order.
 # --------------------------------------------------------------------------- #
 SERIES = {
     # 0 violet, 1 ochre, 2 plum, 3 olive, 4 magenta, 5 slate blue, 6 dark gold, 7 teal
@@ -147,6 +97,17 @@ SEQ_PURPLE = {
 DIVERGING = {
     "light": ["#875800", "#b37903", "#da9e3f", "#eef0f2", "#73b0ee", "#4984bf", "#1d5b92"],
     "dark": ["#d79f4c", "#b07a20", "#875800", "#2a333d", "#32669a", "#558ac0", "#79b0e8"],
+}
+
+# The header band is the same navy in both modes, so it never lags a switch.
+BAND = {"fill": "#12355b", "ink": "#ffffff", "menu": "#0c2745", "menu_ink": "#d5e3f2"}
+# Icon chips on the indicator cards, by group: (light fill, light ink, dark fill, dark ink).
+# None is red or green, which on this site mean bad and good.
+CHIPS = {
+    "Prices": ("#faeeda", "#854f0b", "#4a3510", "#fac775"),
+    "Jobs and pay": ("#e0f2f3", "#0b5d5e", "#0f4044", "#8adbe0"),
+    "Borrowing and housing": ("#eeedfe", "#534ab7", "#33306b", "#cecbf6"),
+    "Growth and mood": ("#fbeaf0", "#993556", "#572038", "#f4c0d1"),
 }
 
 PLOTLY_CONFIG = {"displayModeBar": False}
@@ -174,7 +135,7 @@ def rgba(hex_color: str, alpha: float) -> str:
 
 def plotly_layout(fig: go.Figure, height: int, *, hovermode: str = "x unified",
                   theme_mode: str | None = None) -> go.Figure:
-    """The one chart look: transparent background, Arial, hairline y grid in
+    """The one chart look: transparent background, hairline y grid in
     BORDER, no x grid, unified hover. Callers pass PLOTLY_CONFIG to
     st.plotly_chart to hide the modebar."""
     t = tokens(theme_mode)
@@ -185,6 +146,7 @@ def plotly_layout(fig: go.Figure, height: int, *, hovermode: str = "x unified",
                     font=dict(color=t["INK_2"]), bgcolor="rgba(0,0,0,0)"),
         margin=dict(l=0, r=8, t=34, b=0),
         hovermode=hovermode,
+        dragmode=False,  # so a swipe on a phone scrolls the page
         plot_bgcolor="rgba(0,0,0,0)",
         paper_bgcolor="rgba(0,0,0,0)",
         hoverlabel=dict(bgcolor=t["SURFACE"], bordercolor=t["BORDER"],

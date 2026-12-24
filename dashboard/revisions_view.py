@@ -12,21 +12,15 @@ ALFRED vintage data (every value each series ever published):
    against what we now know was actually happening.
 """
 
-import io
-import os
-from pathlib import Path
-
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+import charts
+import data
 import theme
 import ui
-from theme import PLOTLY_CONFIG, plotly_layout, rgba
-
-REPO_ROOT = Path(__file__).parent.parent
-VINTAGE_SNAPSHOT = REPO_ROOT / "data" / "vintage_dashboard.parquet"
-S3_KEY = "processed/fred_vintages/part-0.parquet"
+from theme import plotly_layout, rgba
 
 # palette slots (theme.SERIES): first prints and "known then" are slot 0,
 # today's estimate slot 1; "known now" is secondary ink, dotted
@@ -45,7 +39,7 @@ TIME_MACHINE_SERIES = {
                           "unit": ""},
     "Housing starts": {"label": "housing_starts", "fmt": "{:,.0f}K", "mode": "level",
                        "unit": "thousands of units, annualized"},
-    "Nonfarm payrolls, monthly change": {"label": "nonfarm_payrolls", "fmt": "{:+,.0f}K",
+    "Jobs added each month": {"label": "nonfarm_payrolls", "fmt": "{:+,.0f}K",
                                          "mode": "diff", "unit": "thousands of jobs"},
 }
 
@@ -55,48 +49,6 @@ MOMENTS = {
     "Covid (Apr 2020)": pd.Timestamp("2020-04-15"),
     "Custom date": None,
 }
-
-# NBER recessions inside the vintage-archive era, for chart shading
-NBER_RECESSIONS = [
-    ("1990-07-01", "1991-03-01"),
-    ("2001-03-01", "2001-11-01"),
-    ("2007-12-01", "2009-06-01"),
-    ("2020-02-01", "2020-04-01"),
-]
-
-
-def add_recession_bands(fig: go.Figure, x_min: pd.Timestamp, x_max: pd.Timestamp) -> None:
-    band = rgba(theme.tokens()["INK_2"], 0.12)
-    for s, e in NBER_RECESSIONS:
-        s, e = pd.Timestamp(s), pd.Timestamp(e)
-        if e < x_min or s > x_max:
-            continue
-        fig.add_vrect(x0=max(s, x_min), x1=min(e, x_max),
-                      fillcolor=band, line_width=0, layer="below")
-
-
-@st.cache_data(ttl=3600, show_spinner="Loading vintage data...")
-def load_vintages() -> pd.DataFrame | None:
-    if VINTAGE_SNAPSHOT.exists():
-        df = pd.read_parquet(VINTAGE_SNAPSHOT)
-    else:
-        bucket = os.environ.get("AWS_BUCKET_NAME")
-        if not bucket:
-            return None
-        import boto3
-
-        s3 = boto3.client(
-            "s3",
-            aws_access_key_id=os.environ.get("AWS_ACCESS_KEY_ID"),
-            aws_secret_access_key=os.environ.get("AWS_SECRET_ACCESS_KEY"),
-            region_name=os.environ.get("AWS_REGION", "us-east-1"),
-        )
-        obj = s3.get_object(Bucket=bucket, Key=S3_KEY)
-        df = pd.read_parquet(io.BytesIO(obj["Body"].read()))
-    df["date"] = pd.to_datetime(df["date"])
-    df["release_date"] = pd.to_datetime(df["release_date"])
-    return df.sort_values(["label", "date", "release_date"]).reset_index(drop=True)
-
 
 @st.cache_data(ttl=3600)
 def first_vs_latest(label: str, mode: str) -> pd.DataFrame:
@@ -108,7 +60,7 @@ def first_vs_latest(label: str, mode: str) -> pd.DataFrame:
     previous period's value *as it stood on that same release date*, so
     both sides come from one vintage and level rebasings cancel out.
     """
-    v = load_vintages()
+    v = data.load("vintage")
     g = v[v["label"] == label].sort_values(["date", "release_date"])
     dates = sorted(g["date"].unique())
     by_date = {d: sub for d, sub in g.groupby("date")}
@@ -173,24 +125,16 @@ def latest_series(v: pd.DataFrame, label: str, cutoff: pd.Timestamp) -> pd.Serie
 # --------------------------------------------------------------------------- #
 # Sections
 # --------------------------------------------------------------------------- #
-def revision_tiles(rev: pd.DataFrame) -> list[ui.Tile]:
-    flips = int(rev["sign_flip"].sum())
-    total = len(rev)
+def revision_facts(rev: pd.DataFrame) -> list[tuple[str, str, str]]:
+    """(label, value, note) for the three headline numbers."""
     worst = rev.loc[rev["revision_pp"].abs().idxmax()]
-    avg_abs = rev["revision_pp"].abs().mean()
     return [
-        ui.Tile("Quarters whose growth later flipped sign", f"{flips} of {total}",
-                caption="reported growth when the economy was shrinking, or vice versa"),
-        ui.Tile("Largest single revision", f"{worst['revision_pp']:+.1f}pp",
-                change=_quarter(worst["date"]), show_arrow=False,
-                caption="difference between the first print and today's estimate"),
-        ui.Tile("Average revision size", f"{avg_abs:.2f}pp",
-                caption="mean absolute change in quarterly growth since first print"),
+        ("Quarters that changed sign", f"{int(rev['sign_flip'].sum())} of {len(rev)}",
+         "Reported as growth but really a decline, or the reverse"),
+        ("Largest correction", f"{worst['revision_pp']:+.1f} pts", f"To growth in {_quarter(worst['date'])}"),
+        ("Typical correction", f"{rev['revision_pp'].abs().mean():.2f} pts",
+         "Average change in quarterly growth since the first report"),
     ]
-
-
-def stat_tiles(rev: pd.DataFrame) -> None:
-    st.markdown(ui.tile_grid(revision_tiles(rev), columns=3), unsafe_allow_html=True)
 
 
 def _revision_chart(rev: pd.DataFrame, labeler, value_hover: str, key: str,
@@ -198,7 +142,7 @@ def _revision_chart(rev: pd.DataFrame, labeler, value_hover: str, key: str,
     t = theme.tokens()
     fig = go.Figure()
     fig.add_trace(go.Bar(
-        x=rev["date"], y=rev["latest_growth"], name="Today's estimate",
+        x=rev["date"], y=rev["latest_growth"], name="Today's figure",
         marker_color=rgba(theme.series_color(LATEST_SLOT), 0.55), marker_line_width=0,
         customdata=[labeler(d) for d in rev["date"]],
         hovertemplate="%{customdata}<br>Today: " + value_hover + "<extra></extra>",
@@ -206,39 +150,44 @@ def _revision_chart(rev: pd.DataFrame, labeler, value_hover: str, key: str,
     flip = rev[rev["sign_flip"]]
     normal = rev[~rev["sign_flip"]]
     fig.add_trace(go.Scatter(
-        x=normal["date"], y=normal["first_growth"], name="First print", mode="markers",
+        x=normal["date"], y=normal["first_growth"], name="First report", mode="markers",
         marker=dict(color=theme.series_color(FIRST_SLOT), size=5),
         customdata=[labeler(d) for d in normal["date"]],
-        hovertemplate="%{customdata}<br>First print: " + value_hover + "<extra></extra>",
+        hovertemplate="%{customdata}<br>First report: " + value_hover + "<extra></extra>",
     ))
     if not flip.empty:
         fig.add_trace(go.Scatter(
-            x=flip["date"], y=flip["first_growth"], name="First print (sign later flipped)",
+            x=flip["date"], y=flip["first_growth"], name="First report (sign later changed)",
             mode="markers",
             marker=dict(color=theme.series_color(FIRST_SLOT), size=7,
                         line=dict(color=t["BAD"], width=2)),
             customdata=[labeler(d) for d in flip["date"]],
-            hovertemplate="%{customdata}<br>First print: " + value_hover + " (sign later flipped)<extra></extra>",
+            hovertemplate="%{customdata}<br>First report: " + value_hover + " (sign later changed)<extra></extra>",
         ))
-    add_recession_bands(fig, rev["date"].min(), rev["date"].max())
+    charts.recession_bands(fig, rev["date"].min(), rev["date"].max())
     fig.add_hline(y=0, line_color=t["INK_2"], line_width=1)
     fig = plotly_layout(fig, height=380)
     fig.update_layout(bargap=0.35)
+    fig.update_yaxes(**charts.axis_unit(value_hover))
     if y_range is not None:
         fig.update_yaxes(range=list(y_range))
-    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG, key=key)
+    with ui.card(key):
+        charts.show(fig, "First reports against today's figures", key=key)
 
 
 def first_print_section(rev_gdp: pd.DataFrame) -> None:
-    st.markdown(ui.section("As first reported vs today"), unsafe_allow_html=True)
-    tab_gdp, tab_pay = st.tabs(["GDP growth", "Payroll gains"])
+    st.subheader("First reports against today's figures", anchor=False)
+    grid = st.grid(min_column_width=300)
+    for label, value, note in revision_facts(rev_gdp):
+        with grid, ui.card(f"fact_{label}", height="stretch", gap="small"):
+            st.metric(label, value)
+            st.caption(note)
+    tab_gdp, tab_pay = st.tabs(["GDP growth", "Jobs added"])
 
     with tab_gdp:
         st.caption(
-            "Nominal GDP, quarter-over-quarter percent change. Bars are today's estimate; dots are what was "
-            "first reported at the time. Red-ringed dots mark quarters where revisions later flipped the sign "
-            "of growth; shaded bands are NBER recessions. Each first print is compared within its own data "
-            "vintage, so statistical re-basings of the GDP level don't distort it."
+            "Quarterly growth in GDP, before inflation. Bars are today's figure; dots are what was first reported. "
+            "A red ring marks a quarter whose growth later changed sign."
         )
         _revision_chart(rev_gdp, _quarter, "%{y:+.1f}%", key="rev_gdp")
 
@@ -250,12 +199,10 @@ def first_print_section(rev_gdp: pd.DataFrame) -> None:
         avg_miss = rev_pay["revision_pp"].abs().mean()
         flips = int(rev_pay["sign_flip"].sum())
         st.caption(
-            f"Monthly change in nonfarm payrolls, in thousands of jobs: the headline number of every "
-            f"jobs report. Across {len(rev_pay)} months with a true first print, revisions moved the "
-            f"number by {avg_miss:,.0f}K jobs on average, and {flips} months that reported job gains "
-            f"turned out to be losses (or the reverse). Showing the last 12 years; the Covid collapse "
-            f"and rebound (about 20 million jobs each way in spring 2020) run far past the visible "
-            f"range, which is clipped so ordinary months stay readable."
+            f"Jobs added each month, in thousands, over the last 12 years. Across {len(rev_pay)} months, later "
+            f"corrections moved the first report by {avg_miss:,.0f}K jobs on average, and {flips} months changed "
+            f"from gains to losses or the reverse. The Covid swing in spring 2020, about 20 million jobs each way, "
+            f"runs off the chart so that ordinary months stay readable."
         )
         window = rev_pay[rev_pay["date"] >= rev_pay["date"].max() - pd.DateOffset(years=12)]
         # y-range from the typical spread, not the Covid outlier
@@ -265,24 +212,21 @@ def first_print_section(rev_gdp: pd.DataFrame) -> None:
 
 
 def time_machine(v: pd.DataFrame) -> None:
-    st.markdown(ui.section("Time machine"), unsafe_allow_html=True)
-    st.caption(
-        "Pick a moment and a series: the solid line is the data exactly as anyone could have seen it on "
-        "that day; the dotted line is what we now know was actually happening. The gap between them is "
-        "why real-time policy is hard."
+    st.subheader("Time machine", anchor=False)
+    st.markdown(
+        "Go back to a date and see the economy as people saw it that day. The solid line is what had been "
+        "published by then. The dotted line is what we know now.", width=760,
     )
 
-    # full-width row, so the four options wrap natively instead of being cut off
-    moment = st.segmented_control(
-        "Moment", options=list(MOMENTS), default="Financial crisis (Sep 2008)",
-        key="tm_moment", label_visibility="collapsed",
-    )
-    left, _ = st.columns([1, 1.2], gap="medium")
-    with left:
-        series_name = st.selectbox("Series", list(TIME_MACHINE_SERIES), key="tm_series",
-                                   label_visibility="collapsed")
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        moment = st.segmented_control(
+            "Go back to", options=list(MOMENTS), default="Financial crisis (Sep 2008)",
+            key="moment", required=True, bind="query-params",
+        )
+        series_name = st.selectbox("Look at", list(TIME_MACHINE_SERIES), key="series",
+                                   bind="query-params", width=280)
 
-    if moment == "Custom date" or not moment:
+    if moment == "Custom date":
         max_d = v["release_date"].max().to_pydatetime()
         cutoff = pd.Timestamp(st.slider(
             "As-of date",
@@ -290,7 +234,7 @@ def time_machine(v: pd.DataFrame) -> None:
             max_value=max_d,
             value=pd.Timestamp("2008-09-15").to_pydatetime(),
             format="MMM YYYY",
-            key="civic_tm_slider",
+            key="as_of",
         ))
     else:
         cutoff = MOMENTS[moment]
@@ -316,9 +260,11 @@ def time_machine(v: pd.DataFrame) -> None:
         line=dict(color=theme.tokens()["INK_2"], width=2, dash="dot"),
         hovertemplate="Known now: %{y:,.1f}<extra></extra>",
     ))
-    add_recession_bands(fig, window_start, cutoff)
+    charts.recession_bands(fig, window_start, cutoff)
     fig = plotly_layout(fig, height=360)
-    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+    fig.update_yaxes(**charts.axis_unit(spec["fmt"].replace("{:", "%{y:")))
+    with ui.card("machine"):
+        charts.show(fig, f"{series_name} as known then and as known now")
 
     # the biggest then-vs-now gaps inside the window, as a small table
     joined = pd.DataFrame({"then": then, "now": now}).dropna()
@@ -340,51 +286,32 @@ def explainer() -> None:
     with st.expander("Why do the numbers change?"):
         st.markdown(
             """
-            Statistical agencies publish early to be timely, then revise as fuller source data
-            arrives: late survey responses, tax records, annual benchmarks against near-complete
-            censuses, and updated seasonal adjustment. GDP's advance estimate is built on
-            projections for many components; payrolls' first print comes from a survey subset.
+            Agencies publish early so the numbers are useful, then correct them as fuller records
+            arrive: late survey replies, tax records, and yearly checks against near-complete counts.
+            The first GDP report fills many gaps with projections, and the first jobs report uses only
+            the survey replies that came in on time.
 
-            The practical consequence: **the economy you read about in real time is a draft.**
-            Several recessions were not visible in the first prints of the data: early 2008
-            GDP releases showed a growing economy. This page exists to make that draft-ness
-            visible instead of pretending the latest numbers were always known.
+            So **the economy you read about in real time is a draft.** Early 2008 reports showed an
+            economy that was still growing.
 
-            Vintage data comes from [ALFRED](https://alfred.stlouisfed.org/), the St. Louis
-            Fed's archival companion to FRED.
+            Past versions of the data come from [ALFRED](https://alfred.stlouisfed.org/), the
+            St. Louis Fed's archive.
             """
         )
 
 
-# --------------------------------------------------------------------------- #
-# Page
-# --------------------------------------------------------------------------- #
-def render(source: str) -> None:
-    v = load_vintages()
-    if v is None or v.empty:
-        st.info(
-            "Vintage data hasn't been generated yet. Run the pipeline "
-            "(ingestion/fetch_fred_vintages.py, spark/transform_vintages_local.py, "
-            "dbt, scripts/export_dashboard_snapshot.py) or wait for the daily refresh."
-        )
-        return
-
-    st.markdown(
-        ui.page_header(
-            "Data revisions",
-            "Economic data is a draft: first prints get revised for years. "
-            "Every number here as it was originally published, against what it became.",
-            source,
-        ),
-        unsafe_allow_html=True,
+def render() -> None:
+    ui.header(
+        "Data revisions",
+        "The first report on the economy is a draft, corrected for years afterwards. "
+        "This page compares what was reported at the time with what we know now.",
     )
-
+    v = data.load("vintage")
+    if v is None:
+        st.info("Past versions of the data appear after the next daily refresh.")
+        return
+    time_machine(v)
     rev = gdp_growth_revisions()
     if not rev.empty:
-        stat_tiles(rev)
-        st.divider()
         first_print_section(rev)
-        st.divider()
-    time_machine(v)
-    st.write("")
     explainer()

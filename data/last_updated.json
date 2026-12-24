@@ -1,5 +1,5 @@
 {
-  "last_updated_utc": "2026-12-23T18:53:20+00:00",
+  "last_updated_utc": "2026-12-24T06:44:53+00:00",
   "tables": {
     "economic_dashboard": {
       "row_count": 1115,
@@ -20,6 +20,13 @@
       "date_range": {
         "start": "1939-01-01",
         "end": "2026-11-01"
+      }
+    },
+    "context_dashboard": {
+      "row_count": 12651,
+      "date_range": {
+        "start": "1939-01-01",
+        "end": "2026-12-21"
       }
     }
   },

@@ -1,397 +1,244 @@
 """
-State-by-state page: how is one state doing vs the country and vs the other
-49 (+DC)? Unemployment (monthly), FHFA house-price growth (quarterly), and
-per-capita income (annual), each with the state's rank in the field as of
-its latest reading, plus a national choropleth per metric.
+States: pick one on the map, see how it ranks, and compare it with another.
 
-Rendered by app.py through st.navigation; reads the committed snapshot the
-daily refresh produces (data/state_dashboard.parquet).
+The map gives every state one equal tile. A geographic map makes DC, Rhode
+Island and Delaware almost impossible to click, and lets Alaska dominate.
 """
-
-import io
-import os
-from pathlib import Path
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+import charts
+import data
 import theme
 import ui
-from theme import FONT, PLOTLY_CONFIG, plotly_layout, rgba
 
-REPO_ROOT = Path(__file__).parent.parent
-STATE_SNAPSHOT = REPO_ROOT / "data" / "state_dashboard.parquet"
-S3_KEY = "processed/state_indicators/part-0.parquet"
-
-# palette slots (theme.SERIES): the selected state is slot 0, its house-price
-# growth slot 2; the U.S. reference line is always secondary ink, dotted
-STATE_SLOT = 0
-HPI_SLOT = 2
-
-RANGE_PRESETS = {"5Y": 60, "10Y": 120, "20Y": 240, "All": None}
-
-METRICS = {
-    "Unemployment rate": {
-        "col": "unemployment_rate",
-        "rank_col": "unemployment_rank",
-        "fmt": "{:.1f}%",
-        "ramp": theme.SEQ_TEAL,
-        "diverging": False,
-        "rank_word": "lowest",
-    },
-    "House-price growth (YoY)": {
-        "col": "house_price_index_yoy_pct",
-        "rank_col": "hpi_growth_rank",
-        "fmt": "{:+.1f}%",
-        "ramp": theme.DIVERGING,
-        "diverging": True,
-        "rank_word": "fastest-growing",
-    },
-    "Per-capita income": {
-        "col": "per_capita_income",
-        "rank_col": "income_rank",
-        "fmt": "${:,.0f}",
-        "ramp": theme.SEQ_PURPLE,
-        "diverging": False,
-        "rank_word": "highest",
-    },
+# (column, row) of each state's tile, roughly where the state sits
+TILES = {
+    "AK": (0, 0), "ME": (10, 0),
+    "VT": (9, 1), "NH": (10, 1),
+    "WA": (0, 2), "ID": (1, 2), "MT": (2, 2), "ND": (3, 2), "MN": (4, 2), "IL": (5, 2), "WI": (6, 2),
+    "MI": (7, 2), "NY": (8, 2), "RI": (9, 2), "MA": (10, 2),
+    "OR": (0, 3), "NV": (1, 3), "WY": (2, 3), "SD": (3, 3), "IA": (4, 3), "IN": (5, 3), "OH": (6, 3),
+    "PA": (7, 3), "NJ": (8, 3), "CT": (9, 3),
+    "CA": (0, 4), "UT": (1, 4), "CO": (2, 4), "NE": (3, 4), "MO": (4, 4), "KY": (5, 4), "WV": (6, 4),
+    "VA": (7, 4), "MD": (8, 4), "DE": (9, 4),
+    "AZ": (1, 5), "NM": (2, 5), "KS": (3, 5), "AR": (4, 5), "TN": (5, 5), "NC": (6, 5), "SC": (7, 5), "DC": (8, 5),
+    "OK": (3, 6), "LA": (4, 6), "MS": (5, 6), "AL": (6, 6), "GA": (7, 6),
+    "HI": (0, 7), "TX": (3, 7), "FL": (8, 7),
 }
 
+METRICS = {
+    "Unemployment": {
+        "col": "unemployment_rate", "change": "unemployment_rate_yoy",
+        "fmt": "{:.1f}%", "change_fmt": "{:+.1f} pts", "good": "down", "ends": ("lowest", "highest"), "period": "month",
+        "key": "Unemployment rate", "ticks": {"ticksuffix": "%"},
+        "ramp": theme.SEQ_TEAL, "diverging": False,
+        "about": "Share of the workforce without a job and looking for one.",
+    },
+    "House prices": {
+        "col": "house_price_index_yoy_pct", "change": None,
+        "fmt": "{:+.1f}%", "change_fmt": "", "good": "none", "ends": ("slowest", "fastest"), "period": "quarter",
+        "key": "House prices, change from a year earlier", "ticks": {"ticksuffix": "%"},
+        "ramp": theme.DIVERGING, "diverging": True,
+        "about": "Change in house prices from a year earlier.",
+    },
+    "Income": {
+        "col": "per_capita_income", "change": "per_capita_income_yoy_pct",
+        "fmt": "${:,.0f}", "change_fmt": "{:+.1f}%", "good": "up", "ends": ("lowest", "highest"), "period": "year",
+        "key": "Income per person", "ticks": {"tickprefix": "$", "tickformat": ","},
+        "ramp": theme.SEQ_PURPLE, "diverging": False,
+        "about": "Personal income per resident, before tax and not adjusted for local prices.",
+    },
+}
+DELTA_COLOR = {"up": "normal", "down": "inverse", "none": "off"}
+STATE_KEY, COMPARE_KEY, MAP_KEY = "state", "compare", "state_map"
 
-@st.cache_data(ttl=3600, show_spinner="Loading state data...")
-def load_state_data() -> pd.DataFrame | None:
-    if STATE_SNAPSHOT.exists():
-        df = pd.read_parquet(STATE_SNAPSHOT)
-    else:
-        bucket = os.environ.get("AWS_BUCKET_NAME")
-        if not bucket:
-            return None
-        import boto3
 
-        s3 = boto3.client(
-            "s3",
-            aws_access_key_id=os.environ.get("AWS_ACCESS_KEY_ID"),
-            aws_secret_access_key=os.environ.get("AWS_SECRET_ACCESS_KEY"),
-            region_name=os.environ.get("AWS_REGION", "us-east-1"),
-        )
-        obj = s3.get_object(Bucket=bucket, Key=S3_KEY)
-        df = pd.read_parquet(io.BytesIO(obj["Body"].read()))
-    df["date"] = pd.to_datetime(df["date"])
-    return df.sort_values(["state", "date"]).reset_index(drop=True)
-
-
-def _ordinal(n: int) -> str:
+def ordinal(n: int) -> str:
     if 11 <= n % 100 <= 13:
         return f"{n}th"
     return f"{n}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th') }"
 
 
-def _quarter(ts: pd.Timestamp) -> str:
-    return f"Q{(ts.month - 1) // 3 + 1} {ts.year}"
+def rank_phrase(value: float, values: pd.Series, ends: tuple[str, str]) -> str:
+    """Counted from the nearer end: "3rd highest of 51", never "49th lowest"."""
+    from_low, from_high = int((values < value).sum()) + 1, int((values > value).sum()) + 1
+    rank, word = (from_low, ends[0]) if from_low < from_high else (from_high, ends[1])
+    return f"{word.capitalize()} of {len(values)}" if rank == 1 else f"{ordinal(rank)} {word} of {len(values)}"
 
 
-def _rank_phrase(rank, total: int, word: str) -> str | None:
-    if rank is None or pd.isna(rank):
-        return None
-    rank = int(rank)
-    if rank == 1:
-        return f"{word} of {total}"
-    return f"{_ordinal(rank)} {word} of {total}"
+def period_label(ts: pd.Timestamp, period: str) -> str:
+    if period == "year":
+        return f"{ts.year}"
+    return f"Q{(ts.month - 1) // 3 + 1} {ts.year}" if period == "quarter" else f"{ts:%b %Y}"
 
 
-def latest_by_state(df: pd.DataFrame, col: str, rank_col: str) -> pd.DataFrame:
-    cols = ["date", "state", "state_name", col]
-    if rank_col in df.columns:
-        cols.append(rank_col)
-    d = df.dropna(subset=[col])
-    # df is sorted by (state, date), so the tail row per state is its latest
-    return d.groupby("state").tail(1)[cols].reset_index(drop=True)
+def latest_by_state(df: pd.DataFrame, col: str) -> pd.DataFrame:
+    # sorted by (state, date), so the last row per state is its latest
+    return df.dropna(subset=[col]).groupby("state").tail(1).reset_index(drop=True)
 
 
-# --------------------------------------------------------------------------- #
-# Sections
-# --------------------------------------------------------------------------- #
-def _caption(asof: str, rank_phrase: str | None) -> str:
-    return " \u00b7 ".join([f"as of {asof}"] + ([rank_phrase] if rank_phrase else []))
+def text_on(hex_color: str) -> str:
+    """Near-black or white, whichever contrasts more with the fill."""
+    def channel(i: int) -> float:
+        c = int(hex_color[i:i + 2], 16) / 255
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+    return "#0b0c0c" if (luminance + 0.05) / 0.053 >= 1.05 / (luminance + 0.05) else "#ffffff"
 
 
-def kpi_tiles(sdf: pd.DataFrame, total_states: int) -> list[ui.Tile]:
-    tiles = []
-
-    ur = sdf.dropna(subset=["unemployment_rate"])
-    if ur.empty:
-        tiles.append(ui.Tile("Unemployment rate", "N/A"))
-    else:
-        r = ur.iloc[-1]
-        yoy = r.get("unemployment_rate_yoy")
-        delta = round(float(yoy), 1) if pd.notna(yoy) else None
-        tiles.append(ui.Tile(
-            label="Unemployment rate",
-            value=f"{r['unemployment_rate']:.1f}%",
-            change=f"{yoy:+.1f}pp YoY" if delta is not None else None,
-            delta=delta,
-            tone=theme.change_tone("down", delta),
-            caption=_caption(r["date"].strftime("%b %Y"),
-                             _rank_phrase(r.get("unemployment_rank"), total_states, "lowest")),
-        ))
-
-    hpi = sdf.dropna(subset=["house_price_index_yoy_pct"])
-    if hpi.empty:
-        tiles.append(ui.Tile("House-price growth", "N/A"))
-    else:
-        r = hpi.iloc[-1]
-        tiles.append(ui.Tile(
-            label="House-price growth",
-            value=f"{r['house_price_index_yoy_pct']:+.1f}% YoY",
-            caption=_caption(_quarter(r["date"]),
-                             _rank_phrase(r.get("hpi_growth_rank"), total_states, "fastest-growing")),
-        ))
-
-    inc = sdf.dropna(subset=["per_capita_income"])
-    if inc.empty:
-        tiles.append(ui.Tile("Per-capita income", "N/A"))
-    else:
-        r = inc.iloc[-1]
-        yoy = r.get("per_capita_income_yoy_pct")
-        delta = round(float(yoy), 1) if pd.notna(yoy) else None
-        tiles.append(ui.Tile(
-            label="Per-capita income",
-            value=f"${r['per_capita_income']:,.0f}",
-            change=f"{yoy:+.1f}% YoY" if delta is not None else None,
-            delta=delta,
-            tone=theme.change_tone("up", delta),
-            caption=_caption(r["date"].strftime("%Y"),
-                             _rank_phrase(r.get("income_rank"), total_states, "highest")),
-        ))
-    return tiles
+def blend(ramp: list[str], position: float) -> str:
+    """The colour at `position` (0 to 1) along a ramp."""
+    x = min(max(position, 0.0), 1.0) * (len(ramp) - 1)
+    i = min(int(x), len(ramp) - 2)
+    a, b = ramp[i], ramp[i + 1]
+    return "#" + "".join(
+        f"{round(int(a[k:k + 2], 16) + (int(b[k:k + 2], 16) - int(a[k:k + 2], 16)) * (x - i)):02x}" for k in (1, 3, 5)
+    )
 
 
-def kpi_row(sdf: pd.DataFrame, total_states: int) -> None:
-    st.markdown(ui.section("Latest readings"), unsafe_allow_html=True)
-    st.markdown(ui.tile_grid(kpi_tiles(sdf, total_states), columns=3), unsafe_allow_html=True)
+def tile_map(latest: pd.DataFrame, spec: dict, selected: list[str]) -> go.Figure:
+    t, ramp = theme.tokens(), spec["ramp"][theme.mode()]
+    values = latest[spec["col"]]
+    low, high = float(values.min()), float(values.max())
+    if spec["diverging"]:
+        high = max(abs(low), abs(high))
+        low = -high
+    fills = [blend(ramp, (v - low) / ((high - low) or 1)) for v in values]
+    x = [TILES[s][0] for s in latest["state"]]
+    y = [TILES[s][1] for s in latest["state"]]
+    steady = dict(opacity=1)  # a click must not fade the other tiles
+    fig = go.Figure(go.Scatter(
+        x=x, y=y, mode="markers+text",
+        # invisible: the tiles are shapes, which scale with the chart, while
+        # markers have a fixed pixel size and would overlap on a phone
+        marker=dict(symbol="square", size=40, color="rgba(0,0,0,0)"),
+        text=latest["state"], textfont=dict(size=13, color=[text_on(f) for f in fills]),
+        customdata=[[name, spec["fmt"].format(v), rank_phrase(v, values, spec["ends"])]
+                    for name, v in zip(latest["state_name"], values)],
+        hovertemplate="<b>%{customdata[0]}</b><br>%{customdata[1]}<br>%{customdata[2]}<extra></extra>",
+        selected=dict(marker=steady), unselected=dict(marker=steady), showlegend=False,
+    ))
+    # the colour key: an empty trace, because the tiles are shapes
+    fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", showlegend=False, hoverinfo="skip", marker=dict(
+        color=[low], cmin=low, cmax=high, colorscale=theme.colorscale(ramp), showscale=True,
+        colorbar=dict(orientation="h", x=0.5, y=0, yanchor="top", len=0.9, thickness=12, outlinewidth=0, nticks=6,
+                      title=dict(text=spec["key"], side="top", font=dict(color=t["INK_2"], size=13)),
+                      tickfont=dict(color=t["INK_2"], size=12), **spec["ticks"]),
+    )))
+    theme.plotly_layout(fig, height=470, hovermode="closest")
+    for tx, ty, fill, state in zip(x, y, fills, latest["state"]):
+        on = state in selected
+        fig.add_shape(type="rect", x0=tx - 0.46, x1=tx + 0.46, y0=ty - 0.46, y1=ty + 0.46, layer="below",
+                      fillcolor=fill, line=dict(color=t["INK"], width=3 if on else 0))
+    fig.update_layout(margin=dict(l=0, r=0, t=0, b=70))
+    fig.update_xaxes(visible=False, range=[-0.55, 10.55], fixedrange=True)
+    fig.update_yaxes(visible=False, showgrid=False, range=[7.6, -0.6], fixedrange=True)
+    return fig
 
 
-def trend_charts(sdf: pd.DataFrame, national: pd.DataFrame, state_name: str, months: int | None) -> None:
-    t = theme.tokens()
-    state_color = theme.series_color(STATE_SLOT)
-    hpi_color = theme.series_color(HPI_SLOT)
-    st.markdown(ui.section("Trends vs the nation"), unsafe_allow_html=True)
+def _pick_from_map() -> None:
+    points = st.session_state[MAP_KEY].selection.points
+    if points:
+        st.session_state[STATE_KEY] = points[0]["customdata"][0]
 
-    if months is not None:
-        cutoff = sdf["date"].max() - pd.DateOffset(months=months)
-        sdf = sdf[sdf["date"] >= cutoff]
-        national = national[national["date"] >= cutoff]
+
+def _legend(latest: pd.DataFrame, spec: dict) -> str:
+    ordered = latest.sort_values(spec["col"])
+    low, high = ordered.iloc[0], ordered.iloc[-1]
+    return (f"{spec['about']} Lowest: {low['state_name']} ({spec['fmt'].format(low[spec['col']])}). "
+            f"Highest: {high['state_name']} ({spec['fmt'].format(high[spec['col']])}).")
+
+
+def _metrics(df: pd.DataFrame, state: str) -> None:
+    for name, spec in METRICS.items():
+        latest = latest_by_state(df, spec["col"])
+        rows = latest[latest["state_name"] == state]
+        if rows.empty:
+            with ui.card(f"{state}_{name}"):
+                st.metric(name, "No data")
+            continue
+        row = rows.iloc[0]
+        delta = None
+        if spec["change"] and pd.notna(row[spec["change"]]):
+            delta = spec["change_fmt"].format(round(row[spec["change"]], 1) or 0.0)
+            if not any(c in "123456789" for c in delta):
+                delta = delta.lstrip("+")  # "0.0 pts" is no change, so no sign
+        label = "House prices, yearly change" if spec["diverging"] else name
+        with ui.card(f"{state}_{name}", gap="small"):
+            st.metric(label, ui.text(spec["fmt"].format(row[spec["col"]])), delta,
+                      delta_color=DELTA_COLOR[spec["good"]], delta_description="from a year ago" if delta else None)
+            rank = rank_phrase(row[spec["col"]], latest[spec["col"]], spec["ends"])
+            st.caption(f"{rank}, {period_label(row['date'], spec['period'])}")
+
+
+def _trends(df: pd.DataFrame, national: pd.DataFrame, names: list[str]) -> None:
+    st.subheader("Over time", anchor=False)
+    months = charts.range_picker("state_range", default="20Y")
+
+    def series(name: str, col: str) -> pd.Series:
+        return charts.clip(df[df["state_name"] == name].set_index("date")[col].dropna(), months)
 
     left, right = st.columns(2, gap="medium")
-
     with left:
-        st.caption(f"Unemployment rate: {state_name} vs U.S.")
-        s = sdf.dropna(subset=["unemployment_rate"])
-        n = national.dropna(subset=["unemployment_rate"])
-        fig = go.Figure()
-        fig.add_trace(go.Scatter(
-            x=s["date"], y=s["unemployment_rate"], name=state_name,
-            line=dict(color=state_color, width=2),
-            hovertemplate=f"{state_name}: %{{y:.1f}}%<extra></extra>",
-        ))
-        fig.add_trace(go.Scatter(
-            x=n["date"], y=n["unemployment_rate"], name="U.S.",
-            line=dict(color=t["INK_2"], width=2, dash="dot"),
-            hovertemplate="U.S.: %{y:.1f}%<extra></extra>",
-        ))
-        fig = plotly_layout(fig, height=310)
-        st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
-
+        with st.card("Unemployment", key="card_trend_jobs"):
+            us = charts.clip(national.set_index("date")["unemployment_rate"].dropna(), months)
+            charts.show(charts.lines({**{n: series(n, "unemployment_rate") for n in names}, "U.S.": us},
+                                     "%{y:.1f}%", muted="U.S."), "Unemployment rate over time against the U.S.")
     with right:
-        st.caption(f"House-price growth, year-over-year: {state_name}")
-        h = sdf.dropna(subset=["house_price_index_yoy_pct"])
-        fig = go.Figure(go.Scatter(
-            x=h["date"], y=h["house_price_index_yoy_pct"], name="HPI YoY",
-            line=dict(color=hpi_color, width=2),
-            fill="tozeroy", fillcolor=rgba(hpi_color, 0.07),
-            hovertemplate="%{y:+.1f}% YoY<extra></extra>",
-        ))
-        fig.add_hline(y=0, line_color=t["INK_2"], line_width=1)
-        fig = plotly_layout(fig, height=310)
-        fig.update_layout(showlegend=False)
-        st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+        with st.card("House prices, yearly change", key="card_trend_prices"):
+            charts.show(charts.lines({n: series(n, "house_price_index_yoy_pct") for n in names},
+                                     "%{y:+.1f}%", reference=(0.0, "No change")),
+                        "Yearly change in house prices over time")
 
 
-def choropleth(df: pd.DataFrame, total_states: int) -> None:
-    t = theme.tokens()
-    st.markdown(ui.section("The whole map"), unsafe_allow_html=True)
-    choice = st.segmented_control(
-        "Map metric", options=list(METRICS), default=list(METRICS)[0],
-        key="state_map_metric", label_visibility="collapsed",
-    )
-    if not choice:
-        choice = list(METRICS)[0]
-    spec = METRICS[choice]
+def _table(df: pd.DataFrame) -> None:
+    with st.expander("All states in one table"):
+        merged = latest_by_state(df, "unemployment_rate")[["state_name", "unemployment_rate"]]
+        for col in ("house_price_index_yoy_pct", "per_capita_income"):
+            merged = merged.merge(latest_by_state(df, col)[["state_name", col]], on="state_name", how="outer")
+        st.dataframe(merged.sort_values("unemployment_rate"), hide_index=True, column_config={
+            "state_name": st.column_config.TextColumn("State"),
+            "unemployment_rate": st.column_config.NumberColumn("Unemployment", format="%.1f%%"),
+            "house_price_index_yoy_pct": st.column_config.NumberColumn("House prices, yearly change", format="%+.1f%%"),
+            "per_capita_income": st.column_config.NumberColumn("Income per person", format="$%,.0f"),
+        })
 
-    latest = latest_by_state(df, spec["col"], spec["rank_col"])
-    if latest.empty:
-        st.info("No data available for this metric yet.")
+
+def render() -> None:
+    ui.header("States", "Click a state to see how it is doing, and add a second one to compare.")
+    df = data.load("state")
+    if df is None:
+        st.info("State data appears after the next daily refresh.")
         return
-    asof = latest["date"].max()
-    asof_str = _quarter(asof) if spec["col"].startswith("house") else (
-        asof.strftime("%Y") if spec["col"] == "per_capita_income" else asof.strftime("%b %Y")
-    )
+    names = sorted(df["state_name"].unique())
 
-    def hover(row) -> str:
-        val = spec["fmt"].format(row[spec["col"]])
-        phrase = _rank_phrase(row.get(spec["rank_col"]), total_states, spec["rank_word"])
-        return f"<b>{row['state_name']}</b><br>{val}" + (f"<br>{phrase}" if phrase else "")
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        state = st.selectbox("State", names, index=names.index("California"), key=STATE_KEY,
+                             bind="query-params", width=240)
+        other = st.selectbox("Compare with", names, index=None, key=COMPARE_KEY, bind="query-params",
+                             width=240, placeholder="Pick a second state")
+        metric = st.segmented_control("Color the map by", list(METRICS), default="Unemployment",
+                                      key="map_metric", required=True, bind="query-params")
+    chosen = [state] + ([other] if other and other != state else [])
+    spec = METRICS[metric]
 
-    z = latest[spec["col"]]
-    kwargs = {}
-    if spec["diverging"]:
-        bound = max(abs(z.min()), abs(z.max()))
-        kwargs = dict(zmin=-bound, zmax=bound)
+    left, right = st.columns([5, 4], gap="large")
+    with left, ui.card("map"):
+        latest = latest_by_state(df, spec["col"])
+        codes = latest.loc[latest["state_name"].isin(chosen), "state"].tolist()
+        st.plotly_chart(tile_map(latest, spec, codes), key=MAP_KEY,
+                        on_select=_pick_from_map, selection_mode="points", config=theme.PLOTLY_CONFIG,
+                        alt=f"Tile map of the states coloured by {metric.lower()}")
+        st.caption(ui.text(_legend(latest, spec)))
+    with right:
+        for column, name in zip(st.columns(len(chosen)), chosen):
+            with column:
+                st.subheader(name, anchor=False)
+                _metrics(df, name)
 
-    fig = go.Figure(go.Choropleth(
-        locations=latest["state"],
-        locationmode="USA-states",
-        z=z,
-        colorscale=theme.colorscale(spec["ramp"][theme.mode()]),
-        marker_line_color=t["PAGE"],
-        marker_line_width=1,
-        text=[hover(r) for _, r in latest.iterrows()],
-        hovertemplate="%{text}<extra></extra>",
-        colorbar=dict(
-            thickness=10, len=0.7, outlinewidth=0,
-            tickfont=dict(color=t["INK_2"], size=11, family=FONT),
-        ),
-        **kwargs,
-    ))
-    fig.update_geos(
-        scope="usa",
-        bgcolor="rgba(0,0,0,0)",
-        showlakes=False,
-        landcolor=t["BORDER"],
-        subunitcolor=t["PAGE"],
-    )
-    # plotly.js recomputes the USA-map projection scale on every resize or
-    # responsive-autosize pass, and gets it wrong -- the map collapses to a
-    # postage stamp. Streamlit's plotly component always autosizes, so the map
-    # goes through a plain iframe instead, at a fixed pixel size that fits the
-    # iframe (no overflow, no resize) with the responsive handler disabled:
-    # the initial render is the only one that ever happens, and it's correct.
-    fig.update_layout(
-        width=880,
-        height=470,
-        margin=dict(l=0, r=0, t=8, b=0),
-        paper_bgcolor="rgba(0,0,0,0)",
-        font=dict(family=FONT, color=t["INK_2"]),
-        hoverlabel=dict(bgcolor=t["SURFACE"], bordercolor=t["BORDER"],
-                        font=dict(family=FONT, color=t["INK"])),
-    )
-    import streamlit.components.v1 as components
-
-    html = fig.to_html(
-        include_plotlyjs="cdn",
-        full_html=True,
-        config={"displayModeBar": False, "responsive": False},
-    )
-    # keep the iframe see-through so the map sits on the page colour in dark
-    # mode, and hide its scrollbars: the fit below sizes the plot to the frame
-    html = html.replace(
-        "<head>", "<head><style>html,body{background:transparent;margin:0;overflow:hidden}</style>", 1
-    )
-    # The iframe's first paint can happen before it has its final size, and the
-    # frame's width changes with the window. So fit the plot to the frame's
-    # width (880px at most, aspect kept) on load, on every resize of the frame
-    # and once after the first plot, debounced. Plotly.relayout redraws, so no
-    # separate redraw is needed. This is a plain relayout, not Plotly's
-    # "responsive" auto-resize, which collapses the USA projection.
-    html = html.replace(
-        "</body>",
-        "<script>(function(){var W=880,H=470,last=0,t=null;"
-        "function fit(){var gd=document.querySelector('.js-plotly-plot');"
-        "if(!gd||!window.Plotly||!gd._fullLayout)return;"
-        "var w=Math.min(W,document.documentElement.clientWidth);if(!w||w===last)return;last=w;"
-        "var h=Math.round(w*H/W);gd.style.width=w+'px';gd.style.height=h+'px';"
-        "Plotly.relayout(gd,{width:w,height:h});}"
-        "function later(){clearTimeout(t);t=setTimeout(fit,120);}"
-        "window.addEventListener('resize',later);window.addEventListener('load',later);"
-        "if(window.ResizeObserver){new ResizeObserver(later).observe(document.documentElement);}"
-        "var gd=document.querySelector('.js-plotly-plot');"
-        "if(gd&&gd.on){gd.on('plotly_afterplot',function(){if(!last)later();});}"
-        "})();</script></body>",
-    )
-    # st.components.v1.html is deprecated and slated for removal; st.iframe
-    # replaces it but only exists from Streamlit 1.56 (the floor is 1.53)
-    if hasattr(st, "iframe"):
-        st.iframe(html, height=490)
-    else:
-        components.html(html, height=490)
-    st.caption(f"{choice}, latest reading per state (as of {asof_str}).")
-
-
-def rankings_table(df: pd.DataFrame) -> None:
-    with st.expander("All states, ranked (latest readings)"):
-        ur = latest_by_state(df, "unemployment_rate", "unemployment_rank")
-        hpi = latest_by_state(df, "house_price_index_yoy_pct", "hpi_growth_rank")
-        inc = latest_by_state(df, "per_capita_income", "income_rank")
-        merged = (
-            ur[["state", "state_name", "unemployment_rate"]]
-            .merge(hpi[["state", "house_price_index_yoy_pct"]], on="state", how="outer")
-            .merge(inc[["state", "per_capita_income"]], on="state", how="outer")
-            .sort_values("unemployment_rate")
-            .reset_index(drop=True)
-        )
-        st.dataframe(
-            merged,
-            width="stretch",
-            hide_index=True,
-            column_config={
-                "state": st.column_config.TextColumn("Code", width="small"),
-                "state_name": st.column_config.TextColumn("State"),
-                "unemployment_rate": st.column_config.NumberColumn("Unemployment", format="%.1f%%"),
-                "house_price_index_yoy_pct": st.column_config.NumberColumn("House-price growth YoY", format="%+.1f%%"),
-                "per_capita_income": st.column_config.NumberColumn("Per-capita income", format="$%,.0f"),
-            },
-        )
-
-
-# --------------------------------------------------------------------------- #
-# Page
-# --------------------------------------------------------------------------- #
-def render(national: pd.DataFrame, source: str) -> None:
-    df = load_state_data()
-    if df is None or df.empty:
-        st.info(
-            "State-level data hasn't been generated yet. Run the pipeline "
-            "(ingestion/fetch_fred_states.py, spark/transform_states_local.py, "
-            "dbt, scripts/export_dashboard_snapshot.py) or wait for the daily refresh."
-        )
-        return
-
-    total_states = df["state"].nunique()
-    names = df[["state", "state_name"]].drop_duplicates().sort_values("state_name")
-
-    st.sidebar.markdown(ui.sidebar_label("Filters"), unsafe_allow_html=True)
-    state_name = st.sidebar.selectbox("State", names["state_name"].tolist(),
-                                      index=names["state_name"].tolist().index("California"))
-    range_choice = st.sidebar.segmented_control(
-        "Date range", options=list(RANGE_PRESETS), default="20Y", key="state_range",
-    )
-    months = RANGE_PRESETS.get(range_choice or "All")
-
-    st.markdown(
-        ui.page_header(
-            "State by state",
-            "Unemployment, house prices, and income for all 50 states + DC, "
-            "with each state ranked against the field.",
-            source,
-        ),
-        unsafe_allow_html=True,
-    )
-
-    sdf = df[df["state_name"] == state_name]
-    kpi_row(sdf, total_states)
-    st.divider()
-    trend_charts(sdf, national, state_name, months)
-    st.divider()
-    choropleth(df, total_states)
-    rankings_table(df)
+    _trends(df, data.load("economic"), chosen)
+    _table(df)

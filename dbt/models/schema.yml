@@ -30,3 +30,13 @@ models:
         data_tests: [not_null]
       - name: value
         data_tests: [not_null]
+
+  - name: context_dashboard
+    description: One row per (label, date). Cost-of-living and jobs series at their own frequency.
+    columns:
+      - name: label
+        data_tests: [not_null]
+      - name: date
+        data_tests: [not_null]
+      - name: value
+        data_tests: [not_null]

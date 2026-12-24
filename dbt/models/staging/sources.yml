@@ -12,3 +12,6 @@ sources:
       - name: fred_vintages
         meta:
           external_location: "s3://{{ env_var('AWS_BUCKET_NAME') }}/processed/fred_vintages/*.parquet"
+      - name: context_indicators
+        meta:
+          external_location: "{{ var('context_location', 's3://' ~ env_var('AWS_BUCKET_NAME') ~ '/processed/context_indicators/*.parquet') }}"

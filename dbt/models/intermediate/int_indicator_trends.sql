@@ -33,11 +33,46 @@ gdp_available as (
 
 ),
 
+gap_filled as (
+
+    -- BLS never published October 2025 CPI or unemployment (government
+    -- shutdown). A null there silently switched flags off, both that autumn
+    -- and a year later when October 2025 became the comparison month. For the
+    -- flags only, bridge a single missing month with the midpoint of its
+    -- neighbours; the published columns stay null, and a missing newest month
+    -- stays null because it has no later neighbour.
+    select
+        *,
+        coalesce(cpi, (lag(cpi) over (order by date) + lead(cpi) over (order by date)) / 2) as cpi_filled,
+        coalesce(
+            unemployment_rate,
+            (lag(unemployment_rate) over (order by date) + lead(unemployment_rate) over (order by date)) / 2
+        ) as unemployment_filled
+
+    from gdp_available
+
+),
+
+flag_averages as (
+
+    select
+        *,
+        case when count(cpi_filled) over last3 = 3
+            then avg(cpi_filled) over last3 end as cpi_flag_avg,
+        case when count(unemployment_filled) over last3 = 3
+            then avg(unemployment_filled) over last3 end as unemployment_flag_avg
+
+    from gap_filled
+    window last3 as (order by date rows between 2 preceding and current row)
+
+),
+
 lagged as (
 
     select
         *,
-        lag(unemployment_rate_3m_avg, 3) over (order by date) as unemployment_3m_avg_lag3,
+        lag(unemployment_flag_avg, 3) over (order by date) as unemployment_flag_avg_lag3,
+        lag(cpi_flag_avg, 12) over (order by date) as cpi_flag_avg_lag12,
         lag(housing_starts_3m_avg, 3) over (order by date) as housing_starts_3m_avg_lag3,
         lag(consumer_sentiment_3m_avg, 3) over (order by date) as consumer_sentiment_3m_avg_lag3,
         avg(fed_funds_rate) over (
@@ -50,7 +85,7 @@ lagged as (
             order by date rows between unbounded preceding and current row
         ) as gdp_qoq_pct_latest
 
-    from gdp_available
+    from flag_averages
 
 ),
 
@@ -88,7 +123,8 @@ flagged as (
         yield_spread,
 
         case
-            when unemployment_rate_3m_avg > unemployment_3m_avg_lag3
+            -- rounded so two equal averages never differ by float noise
+            when round(unemployment_flag_avg, 6) > round(unemployment_flag_avg_lag3, 6)
             then true else false
         end as flag_unemployment_rising,
 
@@ -96,9 +132,9 @@ flagged as (
             when gdp_qoq_pct_latest < 0 then true else false
         end as flag_gdp_contracting,
 
-        -- year-over-year CPI change annualised from 3m avg
+        -- 12-month change in the 3-month average of CPI
         case
-            when (cpi_3m_avg / lag(cpi_3m_avg, 12) over (order by date) - 1) * 100 > 3
+            when (cpi_flag_avg / cpi_flag_avg_lag12 - 1) * 100 > 3
             then true else false
         end as flag_inflation_elevated,
 

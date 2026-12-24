@@ -42,6 +42,9 @@ jobs:
       - name: Ingest ALFRED vintage data (every value ever published) to S3
         run: python ingestion/fetch_fred_vintages.py
 
+      - name: Ingest cost-of-living and jobs series to S3
+        run: python ingestion/fetch_fred_context.py
+
       - name: Transform and join indicators, write processed Parquet to S3
         run: python spark/transform_indicators_local.py
 
@@ -50,6 +53,9 @@ jobs:
 
       - name: Transform vintage data, write processed Parquet to S3
         run: python spark/transform_vintages_local.py
+
+      - name: Stack cost-of-living and jobs series, write processed Parquet to S3
+        run: python spark/transform_context_local.py
 
       - name: Build dbt models and run data tests
         working-directory: dbt
